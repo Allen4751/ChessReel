@@ -1,0 +1,277 @@
+import { computeMaterialState } from '../chess/eval';
+import type { BoardGrid, MaterialState, ParsedGame, ParsedMove, ReelSettings } from '../chess/types';
+
+export interface TimelineSegment {
+  type: 'intro' | 'initial-pause' | 'move' | 'outro';
+  startMs: number;
+  endMs: number;
+  moveIndex?: number; // 0-based index into timeline.activeMoves
+  ply?: number; // 1-based ply in ParsedGame
+  animDurationMs?: number;
+}
+
+export interface SoundCue {
+  timeMs: number;
+  kind: 'move' | 'capture' | 'check' | 'checkmate' | 'castle';
+}
+
+export interface NarrationCue {
+  timeMs: number;
+  moveIndex: number; // -1 for intro hook
+  text: string;
+}
+
+export interface Timeline {
+  segments: TimelineSegment[];
+  soundCues: SoundCue[];
+  narrationCues: NarrationCue[];
+  totalDurationMs: number;
+  activeMoves: ParsedMove[];
+  moveStartTimesMs: number[];
+  initialClipBoard: BoardGrid;
+  initialClipMaterial: MaterialState;
+  initialClipEvalCp: number;
+}
+
+export interface FrameState {
+  phase: 'intro' | 'board' | 'outro';
+  introProgress: number; // 0..1
+  outroProgress: number; // 0..1
+  activeMoveIndex: number; // -1 before first move
+  activeMove: ParsedMove | null;
+  moveAnimProgress: number; // 0..1 (1 = settled)
+  justLandedProgress: number; // 0..1 during hold right after landing
+  progressRatio: number; // 0..1 overall timeline progress
+  timeMs: number;
+}
+
+/**
+ * Snappy, crisp chess-piece glide curve: fast release from origin square
+ * and precision settling onto the target square (no sluggish dragging).
+ */
+export function easeInOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3.6);
+}
+
+/**
+ * Slices the game to [clipStartPly, clipEndPly] and optionally focuses on exciting moments.
+ */
+export function selectTimelineMoves(game: ParsedGame, settings: ReelSettings): ParsedMove[] {
+  const total = game.moves.length;
+  const start = Math.max(1, Math.min(total, settings.clipStartPly || 1));
+  const end = Math.max(start, Math.min(total, settings.clipEndPly || total));
+
+  const trimmed = game.moves.slice(start - 1, end);
+
+  if (!settings.highlightMode || trimmed.length <= 14) {
+    return trimmed;
+  }
+
+  const keepIndices = new Set<number>();
+  for (let i = 0; i < Math.min(3, trimmed.length); i++) {
+    keepIndices.add(i);
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i].isExciting) {
+      if (i > 0) keepIndices.add(i - 1);
+      keepIndices.add(i);
+    }
+  }
+  keepIndices.add(Math.max(0, trimmed.length - 2));
+  keepIndices.add(trimmed.length - 1);
+
+  return trimmed.filter((_, idx) => keepIndices.has(idx));
+}
+
+/**
+ * Builds a deterministic millisecond timeline for preview scrubbing, audio synthesis, and 30fps export.
+ */
+export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timeline {
+  const segments: TimelineSegment[] = [];
+  const soundCues: SoundCue[] = [];
+  const narrationCues: NarrationCue[] = [];
+  const moveStartTimesMs: number[] = [];
+
+  const activeMoves = selectTimelineMoves(game, settings);
+  const firstMove = activeMoves[0];
+  const initialClipBoard = firstMove ? firstMove.boardBefore : game.initialBoard;
+  const initialClipMaterial = firstMove
+    ? computeMaterialState(firstMove.boardBefore)
+    : game.initialMaterial;
+  const initialClipEvalCp = firstMove ? firstMove.evalBeforeCp : game.initialEvalCp;
+
+  const speed = settings.speed || 1;
+  const moveAnimMs = Math.max(115, Math.min(240, Math.round(180 / Math.sqrt(speed))));
+  const normalHoldMs = Math.round(480 / speed);
+  const dramaticHoldMs = Math.round(820 / speed);
+  const finalHoldMs = Math.round(1250 / speed);
+
+  let cursor = 0;
+
+  if (settings.showIntroCard) {
+    const introDur = 2100;
+    segments.push({ type: 'intro', startMs: cursor, endMs: cursor + introDur });
+    if (settings.hookText.trim()) {
+      narrationCues.push({
+        timeMs: cursor + 150,
+        moveIndex: -1,
+        text: settings.hookText.trim(),
+      });
+    }
+    cursor += introDur;
+  }
+
+  const initialPauseDur = 450;
+  segments.push({ type: 'initial-pause', startMs: cursor, endMs: cursor + initialPauseDur });
+  cursor += initialPauseDur;
+
+  activeMoves.forEach((move, idx) => {
+    const isLast = idx === activeMoves.length - 1;
+    const holdMs = isLast
+      ? finalHoldMs
+      : move.isCheckmate || move.isCheck || Boolean(move.promotion) || move.badge === '!!'
+        ? dramaticHoldMs
+        : normalHoldMs;
+    const totalMoveDur = moveAnimMs + holdMs;
+
+    moveStartTimesMs.push(cursor);
+    segments.push({
+      type: 'move',
+      startMs: cursor,
+      endMs: cursor + totalMoveDur,
+      moveIndex: idx,
+      ply: move.ply,
+      animDurationMs: moveAnimMs,
+    });
+
+    const soundTime = cursor + Math.round(moveAnimMs * 0.88);
+    const kind: SoundCue['kind'] = move.isCheckmate
+      ? 'checkmate'
+      : move.isCheck
+        ? 'check'
+        : move.isCapture
+          ? 'capture'
+          : move.isCastle
+            ? 'castle'
+            : 'move';
+    soundCues.push({ timeMs: soundTime, kind });
+
+    narrationCues.push({
+      timeMs: cursor + 40,
+      moveIndex: idx,
+      text: move.narrationText,
+    });
+
+    cursor += totalMoveDur;
+  });
+
+  if (settings.showOutroCard) {
+    const outroDur = 2400;
+    segments.push({ type: 'outro', startMs: cursor, endMs: cursor + outroDur });
+    cursor += outroDur;
+  }
+
+  return {
+    segments,
+    soundCues,
+    narrationCues,
+    totalDurationMs: Math.max(cursor, 500),
+    activeMoves,
+    moveStartTimesMs,
+    initialClipBoard,
+    initialClipMaterial,
+    initialClipEvalCp,
+  };
+}
+
+/**
+ * Deterministically resolves the exact frame state at any timestamp `timeMs`.
+ */
+export function getFrameStateAtTime(timeline: Timeline, timeMs: number): FrameState {
+  const t = Math.max(0, Math.min(timeline.totalDurationMs, timeMs));
+  const progressRatio = timeline.totalDurationMs > 0 ? t / timeline.totalDurationMs : 0;
+
+  for (const seg of timeline.segments) {
+    if (t >= seg.startMs && (t < seg.endMs || seg === timeline.segments[timeline.segments.length - 1])) {
+      const segDur = Math.max(1, seg.endMs - seg.startMs);
+      const localT = t - seg.startMs;
+
+      if (seg.type === 'intro') {
+        return {
+          phase: 'intro',
+          introProgress: Math.min(1, localT / segDur),
+          outroProgress: 0,
+          activeMoveIndex: -1,
+          activeMove: null,
+          moveAnimProgress: 1,
+          justLandedProgress: 1,
+          progressRatio,
+          timeMs: t,
+        };
+      }
+
+      if (seg.type === 'initial-pause') {
+        return {
+          phase: 'board',
+          introProgress: 1,
+          outroProgress: 0,
+          activeMoveIndex: -1,
+          activeMove: null,
+          moveAnimProgress: 1,
+          justLandedProgress: 1,
+          progressRatio,
+          timeMs: t,
+        };
+      }
+
+      if (seg.type === 'move' && seg.moveIndex !== undefined) {
+        const animDur = seg.animDurationMs ?? 180;
+        const moveAnimProgress = Math.min(1, localT / Math.max(1, animDur));
+        const holdDur = Math.max(1, segDur - animDur);
+        const justLandedProgress =
+          localT >= animDur ? Math.min(1, (localT - animDur) / holdDur) : 0;
+
+        return {
+          phase: 'board',
+          introProgress: 1,
+          outroProgress: 0,
+          activeMoveIndex: seg.moveIndex,
+          activeMove: timeline.activeMoves[seg.moveIndex] ?? null,
+          moveAnimProgress,
+          justLandedProgress,
+          progressRatio,
+          timeMs: t,
+        };
+      }
+
+      if (seg.type === 'outro') {
+        const lastIdx = timeline.activeMoves.length - 1;
+        return {
+          phase: 'outro',
+          introProgress: 1,
+          outroProgress: Math.min(1, localT / segDur),
+          activeMoveIndex: lastIdx,
+          activeMove: lastIdx >= 0 ? timeline.activeMoves[lastIdx] : null,
+          moveAnimProgress: 1,
+          justLandedProgress: 1,
+          progressRatio,
+          timeMs: t,
+        };
+      }
+    }
+  }
+
+  const lastIdx = timeline.activeMoves.length - 1;
+  return {
+    phase: 'board',
+    introProgress: 1,
+    outroProgress: 0,
+    activeMoveIndex: lastIdx,
+    activeMove: lastIdx >= 0 ? timeline.activeMoves[lastIdx] : null,
+    moveAnimProgress: 1,
+    justLandedProgress: 1,
+    progressRatio: 1,
+    timeMs: t,
+  };
+}

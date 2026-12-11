@@ -1,0 +1,6 @@
+{
+  "name": "ChessReel",
+  "description": "Convert PGNs, Chess.com, and Lichess games into shareable animated MP4 chess videos for Reels, Shorts, and TikTok.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
