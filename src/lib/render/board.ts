@@ -148,6 +148,58 @@ export function getCanvasResolution(aspectRatio: ReelSettings['aspectRatio']): {
     : { width: 1920, height: 1080 };
 }
 
+export interface BoardGeometry {
+  isVertical: boolean;
+  evalBarGap: number;
+  evalBarW: number;
+  boardSize: number;
+  totalUnitW: number;
+  evalBarX: number;
+  boardX: number;
+  boardY: number;
+  sqSize: number;
+}
+
+export function getBoardLayout(
+  width: number,
+  height: number,
+  showEvalBar: boolean,
+): BoardGeometry {
+  const isVertical = height > width;
+  const evalBarGap = showEvalBar ? 16 : 0;
+  const evalBarW = showEvalBar ? (isVertical ? 28 : 30) : 0;
+  const boardSize = isVertical ? (showEvalBar ? 900 : 948) : 876;
+  const totalUnitW = evalBarW + evalBarGap + boardSize;
+  const evalBarX = isVertical ? Math.round((width - totalUnitW) / 2) : 68;
+  const boardX = evalBarX + evalBarW + evalBarGap;
+  const boardY = isVertical
+    ? Math.round((height - boardSize) / 2) + 28
+    : Math.round((height - boardSize) / 2);
+  const sqSize = boardSize / 8;
+
+  return {
+    isVertical,
+    evalBarGap,
+    evalBarW,
+    boardSize,
+    totalUnitW,
+    evalBarX,
+    boardX,
+    boardY,
+    sqSize,
+  };
+}
+
+export function loadWatermarkLogo(dataUrl?: string): Promise<HTMLImageElement | null> {
+  if (!dataUrl || typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -516,26 +568,25 @@ export function renderFrame(
   frameState: FrameState,
   settings: ReelSettings,
   pieces: PieceImageMap | null,
+  logoImage?: HTMLImageElement | null,
 ) {
   const palette = PALETTES[settings.theme] ?? PALETTES.brown;
-  const isVertical = height > width;
   const flipped = settings.orientation === 'black';
 
   // 1. Background
   drawBackground(ctx, width, height, palette, settings);
 
   // Determine board + optional eval bar geometry
-  const evalBarGap = settings.showEvalBar ? 16 : 0;
+  const {
+    isVertical,
+    boardSize,
+    totalUnitW,
+    evalBarX,
+    boardX,
+    boardY,
+    sqSize,
+  } = getBoardLayout(width, height, settings.showEvalBar);
   const evalBarW = settings.showEvalBar ? (isVertical ? 28 : 30) : 0;
-  const boardSize = isVertical ? (settings.showEvalBar ? 900 : 948) : 876;
-  const totalUnitW = evalBarW + evalBarGap + boardSize;
-
-  const evalBarX = isVertical ? Math.round((width - totalUnitW) / 2) : 68;
-  const boardX = evalBarX + evalBarW + evalBarGap;
-  const boardY = isVertical
-    ? Math.round((height - boardSize) / 2) + 28
-    : Math.round((height - boardSize) / 2);
-  const sqSize = boardSize / 8;
 
   // Resolve current board state, material, clocks, and eval
   const activeMove = frameState.activeMove;
@@ -660,19 +711,21 @@ export function renderFrame(
         ctx.restore();
       }
 
-      const coordFontSize = Math.round(sqSize * 0.17);
-      ctx.font = `700 ${coordFontSize}px "JetBrains Mono", monospace`;
-      if (visualCol === 0) {
-        ctx.fillStyle = isLight ? palette.coordOnLight : palette.coordOnDark;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillText(String(8 - r), sx + 6, sy + 5);
-      }
-      if (visualRow === 7) {
-        ctx.fillStyle = isLight ? palette.coordOnLight : palette.coordOnDark;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(String.fromCharCode(97 + c), sx + sqSize - 6, sy + sqSize - 4);
+      if (settings.showCoordinates) {
+        const coordFontSize = Math.round(sqSize * 0.17);
+        ctx.font = `700 ${coordFontSize}px "JetBrains Mono", monospace`;
+        if (visualCol === 0) {
+          ctx.fillStyle = isLight ? palette.coordOnLight : palette.coordOnDark;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(String(8 - r), sx + 6, sy + 5);
+        }
+        if (visualRow === 7) {
+          ctx.fillStyle = isLight ? palette.coordOnLight : palette.coordOnDark;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(String.fromCharCode(97 + c), sx + sqSize - 6, sy + sqSize - 4);
+        }
       }
     }
   }
@@ -763,6 +816,40 @@ export function renderFrame(
     drawMoveBadge(ctx, activeMove.badge, sx, sy, sqSize);
   }
 
+  // 8b. Checkmate Victory Banner on board
+  if (settings.showCheckmateBanner && activeMove?.isCheckmate && !isAnimatingMove) {
+    const enter = Math.min(1, frameState.justLandedProgress / 0.28);
+    const alpha = easeInOutCubic(enter);
+    const winnerName =
+      activeMove.color === 'w'
+        ? settings.whiteDisplayName || 'White'
+        : settings.blackDisplayName || 'Black';
+    const bannerW = Math.round(boardSize * 0.72);
+    const bannerH = Math.round(sqSize * 0.88);
+    const bannerX = boardX + Math.round((boardSize - bannerW) / 2);
+    const bannerY = boardY + boardSize - bannerH - Math.round(sqSize * 0.34) + Math.round((1 - alpha) * 18);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawRoundedRect(ctx, bannerX, bannerY, bannerW, bannerH, 16);
+    ctx.fillStyle = 'rgba(9, 13, 12, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = palette.accent;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = palette.accent;
+    ctx.font = `800 ${Math.round(bannerH * 0.28)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText('CHECKMATE', bannerX + bannerW / 2, bannerY + bannerH * 0.34);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${Math.round(bannerH * 0.32)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(`${winnerName} Wins`, bannerX + bannerW / 2, bannerY + bannerH * 0.68);
+    ctx.restore();
+  }
+
   ctx.restore(); // end board clip
 
   // 9. Player Bars, Hook Header, Opening Subtitle, Move Callout
@@ -773,9 +860,14 @@ export function renderFrame(
   const topElo = topColor === 'w' ? game.metadata.whiteElo : game.metadata.blackElo;
   const bottomElo = bottomColor === 'w' ? game.metadata.whiteElo : game.metadata.blackElo;
 
-  const topClock = topColor === 'w' ? activeMove?.whiteClock : activeMove?.blackClock;
-  const bottomClock = bottomColor === 'w' ? activeMove?.whiteClock : activeMove?.blackClock;
-  const showClocks = settings.showClocks && game.metadata.hasClocks;
+  const activeClockSnap =
+    frameState.activeMoveIndex >= 0
+      ? timeline.moveClocks[frameState.activeMoveIndex]
+      : timeline.initialClock;
+  const topClock = topColor === 'w' ? activeClockSnap?.white : activeClockSnap?.black;
+  const bottomClock = bottomColor === 'w' ? activeClockSnap?.white : activeClockSnap?.black;
+  const showClocks =
+    settings.showClocks && (game.metadata.hasClocks || settings.clockPreset !== 'pgn');
 
   const topCaptured =
     topColor === 'w' ? currentMaterial.capturedByWhite : currentMaterial.capturedByBlack;
@@ -1017,19 +1109,44 @@ export function renderFrame(
     ctx.restore();
   }
 
-  // Watermark
-  if (settings.watermarkText.trim()) {
+  // Watermark + Optional Channel Logo Avatar
+  const wmText = settings.watermarkText.trim();
+  if (wmText || logoImage) {
     ctx.save();
-    ctx.fillStyle = palette.textSecondary;
-    ctx.globalAlpha = 0.8;
+    ctx.globalAlpha = 0.88;
+    const logoSize = 44;
     ctx.font = '600 28px "Plus Jakarta Sans", sans-serif';
-    ctx.textAlign = isVertical ? 'center' : 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(
-      settings.watermarkText.trim(),
-      isVertical ? width / 2 : width - 68,
-      height - 42,
-    );
+    const textW = wmText ? ctx.measureText(wmText).width : 0;
+    const gap = wmText && logoImage ? 12 : 0;
+    const totalW = (logoImage ? logoSize : 0) + gap + textW;
+    const baselineY = height - 42;
+    const startX = isVertical
+      ? Math.round((width - totalW) / 2)
+      : width - 68 - totalW;
+
+    if (logoImage) {
+      const lx = startX;
+      const ly = baselineY - logoSize + 4;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lx + logoSize / 2, ly + logoSize / 2, logoSize / 2, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(logoImage, lx, ly, logoSize, logoSize);
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(lx + logoSize / 2, ly + logoSize / 2, logoSize / 2, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = palette.cardBorder;
+      ctx.stroke();
+    }
+
+    if (wmText) {
+      ctx.fillStyle = palette.textSecondary;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(wmText, startX + (logoImage ? logoSize + gap : 0), baselineY);
+    }
     ctx.restore();
   }
 

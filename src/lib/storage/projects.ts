@@ -50,7 +50,13 @@ export function buildShareUrl(
   settings: ReelSettings,
   moveOverrides?: Record<number, MoveOverride>,
 ): string {
-  const payload: SharePayload = { pgn, settings, moveOverrides };
+  const shareSettings: Partial<ReelSettings> = {
+    ...settings,
+    watermarkLogoDataUrl: undefined,
+    musicTrack: settings.musicTrack === 'custom' ? 'none' : settings.musicTrack,
+    customMusicName: undefined,
+  };
+  const payload: SharePayload = { pgn, settings: shareSettings, moveOverrides };
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   let binary = '';

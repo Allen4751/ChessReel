@@ -1,5 +1,12 @@
 import { computeMaterialState } from '../chess/eval';
-import type { BoardGrid, MaterialState, ParsedGame, ParsedMove, ReelSettings } from '../chess/types';
+import type {
+  BoardGrid,
+  ClockPreset,
+  MaterialState,
+  ParsedGame,
+  ParsedMove,
+  ReelSettings,
+} from '../chess/types';
 
 export interface TimelineSegment {
   type: 'intro' | 'initial-pause' | 'move' | 'outro';
@@ -15,19 +22,19 @@ export interface SoundCue {
   kind: 'move' | 'capture' | 'check' | 'checkmate' | 'castle';
 }
 
-export interface NarrationCue {
-  timeMs: number;
-  moveIndex: number; // -1 for intro hook
-  text: string;
+export interface ClockSnapshot {
+  white?: string;
+  black?: string;
 }
 
 export interface Timeline {
   segments: TimelineSegment[];
   soundCues: SoundCue[];
-  narrationCues: NarrationCue[];
   totalDurationMs: number;
   activeMoves: ParsedMove[];
   moveStartTimesMs: number[];
+  moveClocks: ClockSnapshot[];
+  initialClock: ClockSnapshot;
   initialClipBoard: BoardGrid;
   initialClipMaterial: MaterialState;
   initialClipEvalCp: number;
@@ -52,6 +59,28 @@ export interface FrameState {
 export function easeInOutCubic(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
   return 1 - Math.pow(1 - clamped, 3.6);
+}
+
+function formatClockSec(sec: number): string {
+  const clamped = Math.max(0, Math.round(sec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function getPresetTimeControl(preset: ClockPreset): { baseSec: number; incSec: number } | null {
+  switch (preset) {
+    case 'bullet-1':
+      return { baseSec: 60, incSec: 0 };
+    case 'blitz-3':
+      return { baseSec: 180, incSec: 2 };
+    case 'blitz-5':
+      return { baseSec: 300, incSec: 0 };
+    case 'rapid-10':
+      return { baseSec: 600, incSec: 0 };
+    default:
+      return null;
+  }
 }
 
 /**
@@ -84,14 +113,27 @@ export function selectTimelineMoves(game: ParsedGame, settings: ReelSettings): P
   return trimmed.filter((_, idx) => keepIndices.has(idx));
 }
 
+function isKeyDramaticMove(move: ParsedMove): boolean {
+  return Boolean(
+    move.isCheckmate ||
+      move.isCheck ||
+      move.promotion ||
+      move.badge === '!!' ||
+      move.badge === '!' ||
+      move.badge === '?' ||
+      move.badge === '??' ||
+      (move.comment && move.comment.trim().length > 0),
+  );
+}
+
 /**
  * Builds a deterministic millisecond timeline for preview scrubbing, audio synthesis, and 30fps export.
  */
 export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timeline {
   const segments: TimelineSegment[] = [];
   const soundCues: SoundCue[] = [];
-  const narrationCues: NarrationCue[] = [];
   const moveStartTimesMs: number[] = [];
+  const moveClocks: ClockSnapshot[] = [];
 
   const activeMoves = selectTimelineMoves(game, settings);
   const firstMove = activeMoves[0];
@@ -104,21 +146,31 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   const speed = settings.speed || 1;
   const moveAnimMs = Math.max(115, Math.min(240, Math.round(180 / Math.sqrt(speed))));
   const normalHoldMs = Math.round(480 / speed);
-  const dramaticHoldMs = Math.round(820 / speed);
-  const finalHoldMs = Math.round(1250 / speed);
+
+  const dramaticFactor =
+    settings.dramaticHold === 'off'
+      ? 1.0
+      : settings.dramaticHold === 'dramatic'
+        ? 2.6
+        : 1.8;
+
+  const dramaticHoldMs = Math.round((480 * dramaticFactor) / speed);
+  const captionExtraMs = settings.dramaticHold === 'off' ? 0 : Math.round(420 / speed);
+  const finalHoldMs = Math.round((settings.dramaticHold === 'dramatic' ? 1750 : 1300) / speed);
+
+  // Determine simulated or PGN clocks
+  const simConfig = getPresetTimeControl(settings.clockPreset);
+  let simWhiteSec = simConfig ? simConfig.baseSec : 0;
+  let simBlackSec = simConfig ? simConfig.baseSec : 0;
+  const initialClock: ClockSnapshot = simConfig
+    ? { white: formatClockSec(simWhiteSec), black: formatClockSec(simBlackSec) }
+    : {};
 
   let cursor = 0;
 
   if (settings.showIntroCard) {
     const introDur = 2100;
     segments.push({ type: 'intro', startMs: cursor, endMs: cursor + introDur });
-    if (settings.hookText.trim()) {
-      narrationCues.push({
-        timeMs: cursor + 150,
-        moveIndex: -1,
-        text: settings.hookText.trim(),
-      });
-    }
     cursor += introDur;
   }
 
@@ -128,11 +180,13 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
 
   activeMoves.forEach((move, idx) => {
     const isLast = idx === activeMoves.length - 1;
-    const holdMs = isLast
-      ? finalHoldMs
-      : move.isCheckmate || move.isCheck || Boolean(move.promotion) || move.badge === '!!'
-        ? dramaticHoldMs
-        : normalHoldMs;
+    let holdMs = normalHoldMs;
+    if (isLast) {
+      holdMs = finalHoldMs;
+    } else if (isKeyDramaticMove(move)) {
+      holdMs = dramaticHoldMs + (move.comment ? captionExtraMs : 0);
+    }
+
     const totalMoveDur = moveAnimMs + holdMs;
 
     moveStartTimesMs.push(cursor);
@@ -144,6 +198,30 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
       ply: move.ply,
       animDurationMs: moveAnimMs,
     });
+
+    if (simConfig) {
+      // Deterministic realistic think-time simulation based on move phase & tactical complexity
+      const baseSpend = Math.max(1, Math.round(simConfig.baseSec / 75));
+      const complexity =
+        (move.moveNumber > 8 ? baseSpend : 1) +
+        (move.isCapture ? 2 : 0) +
+        (move.isCheck ? 2 : 0) +
+        ((move.ply * 7) % 3);
+      if (move.color === 'w') {
+        simWhiteSec = Math.max(1, simWhiteSec - complexity + simConfig.incSec);
+      } else {
+        simBlackSec = Math.max(1, simBlackSec - complexity + simConfig.incSec);
+      }
+      moveClocks.push({
+        white: formatClockSec(simWhiteSec),
+        black: formatClockSec(simBlackSec),
+      });
+    } else {
+      moveClocks.push({
+        white: move.whiteClock,
+        black: move.blackClock,
+      });
+    }
 
     const soundTime = cursor + Math.round(moveAnimMs * 0.88);
     const kind: SoundCue['kind'] = move.isCheckmate
@@ -157,12 +235,6 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
             : 'move';
     soundCues.push({ timeMs: soundTime, kind });
 
-    narrationCues.push({
-      timeMs: cursor + 40,
-      moveIndex: idx,
-      text: move.narrationText,
-    });
-
     cursor += totalMoveDur;
   });
 
@@ -175,10 +247,11 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   return {
     segments,
     soundCues,
-    narrationCues,
     totalDurationMs: Math.max(cursor, 500),
     activeMoves,
     moveStartTimesMs,
+    moveClocks,
+    initialClock,
     initialClipBoard,
     initialClipMaterial,
     initialClipEvalCp,

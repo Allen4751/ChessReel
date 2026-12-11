@@ -3,24 +3,9 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { Chess } from 'chess.js';
-import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-
-const ttsAi = process.env.GEMINI_API_KEY
-  ? new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    })
-  : null;
 
 const ALLOWED_HOSTS = new Set([
   'lichess.org',
@@ -159,73 +144,7 @@ async function createServer() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, hasStudioVoice: Boolean(ttsAi) });
-  });
-
-  app.post('/api/narrate', async (req, res) => {
-    if (!ttsAi) {
-      res.status(503).json({
-        error:
-          'Studio AI voice-over for MP4 export requires a Gemini API key in Settings > Secrets. You can still use Browser Speech for live preview or turn off Studio Voice for export.',
-      });
-      return;
-    }
-
-    const lines = req.body?.lines;
-    const requestedVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
-    const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
-
-    if (!Array.isArray(lines) || lines.length === 0 || lines.length > 20) {
-      res.status(400).json({ error: 'Provide between 1 and 20 narration lines.' });
-      return;
-    }
-
-    try {
-      const clips: Array<{ id: string; wavBase64: string }> = [];
-
-      for (const item of lines) {
-        const id = typeof item?.id === 'string' ? item.id.slice(0, 40) : '';
-        const text = typeof item?.text === 'string' ? item.text.trim().slice(0, 220) : '';
-        if (!id || !text) continue;
-
-        const response = await ttsAi.models.generateContent({
-          model: 'gemini-3.8-flash-lite-tts',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text,
-                  speechMetadata: {
-                    style: 'Crisp, engaging chess commentator',
-                  },
-                },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
-              },
-            },
-          },
-        });
-
-        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) {
-          clips.push({ id, wavBase64: base64Audio });
-        }
-      }
-
-      res.json({ clips });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'TTS generation error';
-      res.status(502).json({
-        error: `Voice narration failed: ${msg}`,
-      });
-    }
+    res.json({ ok: true });
   });
 
   app.post('/api/fetch-game', async (req, res) => {

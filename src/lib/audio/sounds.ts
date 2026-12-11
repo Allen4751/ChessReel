@@ -249,12 +249,18 @@ function synthesizeCueSamples(kind: SoundCue['kind'], sampleRate: number): Float
   return out;
 }
 
+import type { MusicTrackId } from '../chess/types';
+import { getPreviewMusicLoopBuffer, renderMusicBedSamples } from './music';
+
 const liveBufferCache = new Map<SoundCue['kind'], AudioBuffer>();
+let musicSourceNode: AudioBufferSourceNode | null = null;
+let musicGainNode: GainNode | null = null;
+let activeMusicTrack: MusicTrackId | null = null;
 
 /**
  * Plays a synthesized wooden chess sound effect during live browser preview.
  */
-export function playSoundCue(kind: SoundCue['kind']): void {
+export function playSoundCue(kind: SoundCue['kind'], volume = 0.85): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -269,103 +275,119 @@ export function playSoundCue(kind: SoundCue['kind']): void {
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   const gain = ctx.createGain();
-  gain.gain.value = 0.85;
+  gain.gain.value = Math.max(0, Math.min(1, volume));
   src.connect(gain);
   gain.connect(ctx.destination);
   src.start();
 }
 
-export interface VoiceTrackClip {
-  timeMs: number;
-  wavBytes: Uint8Array;
+export function startPreviewMusic(
+  track: MusicTrackId,
+  volume: number,
+  offsetSec = 0,
+): void {
+  stopPreviewMusic();
+  if (track === 'none') return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const buffer = getPreviewMusicLoopBuffer(ctx, track);
+  if (!buffer) return;
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.loop = true;
+
+  const gain = ctx.createGain();
+  gain.gain.value = Math.max(0, Math.min(1, volume)) * 0.45;
+  src.connect(gain);
+  gain.connect(ctx.destination);
+
+  const loopOffset = buffer.duration > 0 ? offsetSec % buffer.duration : 0;
+  src.start(0, Math.max(0, loopOffset));
+
+  musicSourceNode = src;
+  musicGainNode = gain;
+  activeMusicTrack = track;
 }
 
-/**
- * Parses a standard 16-bit mono PCM WAV buffer and linearly resamples to targetRate.
- */
-function decodeAndResampleWav(wavBytes: Uint8Array, targetRate: number): Float32Array {
-  if (wavBytes.byteLength < 44) return new Float32Array(0);
-  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
-  const srcRate = view.getUint32(24, true) || 24000;
-  const channels = view.getUint16(22, true) || 1;
-  const bitsPerSample = view.getUint16(34, true) || 16;
-  if (bitsPerSample !== 16) return new Float32Array(0);
-
-  let dataOffset = 12;
-  let dataLength = wavBytes.byteLength - 44;
-  while (dataOffset + 8 <= wavBytes.byteLength) {
-    const id = String.fromCharCode(
-      wavBytes[dataOffset],
-      wavBytes[dataOffset + 1],
-      wavBytes[dataOffset + 2],
-      wavBytes[dataOffset + 3],
+export function updatePreviewMusicVolume(volume: number): void {
+  if (musicGainNode && audioCtx) {
+    musicGainNode.gain.setTargetAtTime(
+      Math.max(0, Math.min(1, volume)) * 0.45,
+      audioCtx.currentTime,
+      0.04,
     );
-    const size = view.getUint32(dataOffset + 4, true);
-    if (id === 'data') {
-      dataOffset += 8;
-      dataLength = Math.min(size, wavBytes.byteLength - dataOffset);
-      break;
+  }
+}
+
+export function getActivePreviewMusicTrack(): MusicTrackId | null {
+  return activeMusicTrack;
+}
+
+export function stopPreviewMusic(): void {
+  if (musicSourceNode) {
+    try {
+      musicSourceNode.stop();
+      musicSourceNode.disconnect();
+    } catch {
+      // ignore already-stopped errors
     }
-    dataOffset += 8 + size;
+    musicSourceNode = null;
   }
-
-  const srcSamplesCount = Math.floor(dataLength / (2 * channels));
-  if (srcSamplesCount <= 0) return new Float32Array(0);
-
-  const srcFloat = new Float32Array(srcSamplesCount);
-  for (let i = 0; i < srcSamplesCount; i++) {
-    srcFloat[i] = view.getInt16(dataOffset + i * 2 * channels, true) / 32768;
+  if (musicGainNode) {
+    try {
+      musicGainNode.disconnect();
+    } catch {
+      // ignore
+    }
+    musicGainNode = null;
   }
-
-  if (srcRate === targetRate) return srcFloat;
-
-  const dstLength = Math.max(1, Math.floor((srcSamplesCount * targetRate) / srcRate));
-  const dst = new Float32Array(dstLength);
-  const ratio = srcRate / targetRate;
-  for (let i = 0; i < dstLength; i++) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const s0 = srcFloat[idx] ?? 0;
-    const s1 = srcFloat[Math.min(srcSamplesCount - 1, idx + 1)] ?? s0;
-    dst[i] = s0 + (s1 - s0) * frac;
-  }
-  return dst;
+  activeMusicTrack = null;
 }
 
 /**
- * Renders the complete timeline's sound cues (and optional voice clips) into a 16-bit mono PCM WAV file.
+ * Renders the complete timeline's sound cues + background music into a 16-bit mono PCM WAV file.
  */
 export function renderAudioTrackWav(
   cues: SoundCue[],
   totalDurationMs: number,
+  options: {
+    soundEnabled: boolean;
+    sfxVolume: number;
+    musicTrack: MusicTrackId;
+    musicVolume: number;
+  },
   sampleRate = 44100,
-  voiceClips: VoiceTrackClip[] = [],
 ): Uint8Array {
   const totalSamples = Math.max(1, Math.ceil((totalDurationMs / 1000) * sampleRate));
   const mix = new Float32Array(totalSamples);
-  const cueCache = new Map<SoundCue['kind'], Float32Array>();
 
-  for (const cue of cues) {
-    let samples = cueCache.get(cue.kind);
-    if (!samples) {
-      samples = synthesizeCueSamples(cue.kind, sampleRate);
-      cueCache.set(cue.kind, samples);
-    }
-    const offset = Math.floor((cue.timeMs / 1000) * sampleRate);
-    for (let i = 0; i < samples.length && offset + i < totalSamples; i++) {
-      if (offset + i >= 0) {
-        mix[offset + i] = Math.max(-0.98, Math.min(0.98, mix[offset + i] + samples[i] * 0.85));
+  if (options.musicTrack !== 'none' && options.musicVolume > 0) {
+    const musicSamples = renderMusicBedSamples(options.musicTrack, totalDurationMs, sampleRate);
+    if (musicSamples) {
+      const musicGain = Math.max(0, Math.min(1, options.musicVolume)) * 0.45;
+      for (let i = 0; i < totalSamples && i < musicSamples.length; i++) {
+        mix[i] += musicSamples[i] * musicGain;
       }
     }
   }
 
-  for (const clip of voiceClips) {
-    const resampled = decodeAndResampleWav(clip.wavBytes, sampleRate);
-    const offset = Math.floor((clip.timeMs / 1000) * sampleRate);
-    for (let i = 0; i < resampled.length && offset + i < totalSamples; i++) {
-      if (offset + i >= 0) {
-        mix[offset + i] = Math.tanh(mix[offset + i] + resampled[i] * 0.92);
+  if (options.soundEnabled && options.sfxVolume > 0) {
+    const cueCache = new Map<SoundCue['kind'], Float32Array>();
+    const sfxGain = Math.max(0, Math.min(1, options.sfxVolume));
+
+    for (const cue of cues) {
+      let samples = cueCache.get(cue.kind);
+      if (!samples) {
+        samples = synthesizeCueSamples(cue.kind, sampleRate);
+        cueCache.set(cue.kind, samples);
+      }
+      const offset = Math.floor((cue.timeMs / 1000) * sampleRate);
+      for (let i = 0; i < samples.length && offset + i < totalSamples; i++) {
+        if (offset + i >= 0) {
+          mix[offset + i] += samples[i] * sfxGain;
+        }
       }
     }
   }
@@ -396,7 +418,7 @@ export function renderAudioTrackWav(
 
   let offset = 44;
   for (let i = 0; i < totalSamples; i++) {
-    const s = Math.max(-1, Math.min(1, mix[i]));
+    const s = Math.tanh(mix[i]);
     view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     offset += 2;
   }

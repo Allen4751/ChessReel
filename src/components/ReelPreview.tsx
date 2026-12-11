@@ -1,11 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Pause,
+  Pencil,
   Play,
   Plus,
+  Shield,
   SkipBack,
   SkipForward,
   Trash2,
@@ -13,6 +17,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type {
+  AnnotationColor,
   BoardArrow,
   MoveBadge,
   MoveOverride,
@@ -20,10 +25,19 @@ import type {
   ParsedMove,
   ReelSettings,
 } from '../lib/chess/types';
-import { speakLiveCommentary, stopLiveCommentary } from '../lib/audio/narrator';
-import { playSoundCue } from '../lib/audio/sounds';
+import {
+  playSoundCue,
+  startPreviewMusic,
+  stopPreviewMusic,
+  updatePreviewMusicVolume,
+} from '../lib/audio/sounds';
 import { buildTimeline, getFrameStateAtTime } from '../lib/render/animator';
-import { getCanvasResolution, renderFrame } from '../lib/render/board';
+import {
+  getBoardLayout,
+  getCanvasResolution,
+  loadWatermarkLogo,
+  renderFrame,
+} from '../lib/render/board';
 import { loadPieceImages, type PieceImageMap } from '../lib/render/pieces';
 
 interface ReelPreviewProps {
@@ -41,6 +55,13 @@ const BADGE_OPTIONS: Array<{ value: MoveBadge | null; label: string }> = [
   { value: '!?', label: '!?' },
   { value: '?', label: '?' },
   { value: '??', label: '??' },
+];
+
+const ANNOTATION_SWATCHES: Array<{ id: AnnotationColor; label: string; dot: string }> = [
+  { id: 'green', label: 'Green', dot: '#22C55E' },
+  { id: 'red', label: 'Red', dot: '#EF4444' },
+  { id: 'amber', label: 'Amber', dot: '#F59E0B' },
+  { id: 'blue', label: 'Blue', dot: '#3B82F6' },
 ];
 
 function formatTime(ms: number): string {
@@ -61,22 +82,36 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const moveListRef = useRef<HTMLDivElement | null>(null);
   const [pieces, setPieces] = useState<PieceImageMap | null>(null);
+  const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const currentTimeRef = useRef(0);
   currentTimeRef.current = currentTimeMs;
   const lastFiredCueIndexRef = useRef<number>(-1);
-  const lastSpokenCueIndexRef = useRef<number>(-1);
 
-  // Quick arrow composer state
+  // Preview creator helpers
+  const [showSafeZones, setShowSafeZones] = useState(false);
+  const [drawMode, setDrawMode] = useState(false);
+  const [justCopiedFen, setJustCopiedFen] = useState(false);
+
+  // Quick arrow / square annotation state
   const [arrowFrom, setArrowFrom] = useState('e2');
   const [arrowTo, setArrowTo] = useState('e4');
-  const [arrowColor, setArrowColor] = useState<BoardArrow['color']>('green');
+  const [arrowColor, setArrowColor] = useState<AnnotationColor>('green');
+
+  // Pointer drag state for drawing arrows directly on the board
+  const [dragOriginSquare, setDragOriginSquare] = useState<string | null>(null);
+  const [dragHoverSquare, setDragHoverSquare] = useState<string | null>(null);
+  const isDrawingPointerRef = useRef(false);
 
   const timeline = useMemo(() => buildTimeline(game, settings), [game, settings]);
   const resolution = useMemo(
     () => getCanvasResolution(settings.aspectRatio),
     [settings.aspectRatio],
+  );
+  const boardLayout = useMemo(
+    () => getBoardLayout(resolution.width, resolution.height, settings.showEvalBar),
+    [resolution.width, resolution.height, settings.showEvalBar],
   );
 
   // Load piece images whenever pieceSet changes
@@ -90,14 +125,24 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     };
   }, [settings.pieceSet]);
 
+  // Load watermark logo whenever data URL changes
+  useEffect(() => {
+    let mounted = true;
+    loadWatermarkLogo(settings.watermarkLogoDataUrl).then((img) => {
+      if (mounted) setLogoImage(img);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [settings.watermarkLogoDataUrl]);
+
   // Reset playhead only when a brand-new PGN is loaded
   useEffect(() => {
     setIsPlaying(false);
-    stopLiveCommentary();
+    stopPreviewMusic();
     setCurrentTimeMs(0);
     currentTimeRef.current = 0;
     lastFiredCueIndexRef.current = -1;
-    lastSpokenCueIndexRef.current = -1;
   }, [game.pgn]);
 
   // Clamp playhead if timeline duration shrinks
@@ -106,13 +151,28 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   }, [timeline.totalDurationMs]);
 
   useEffect(() => {
-    return () => stopLiveCommentary();
+    return () => stopPreviewMusic();
   }, []);
 
-  // Deterministic live animation loop + Web Audio + Web Speech narration
+  // Sync live background music while playing
+  useEffect(() => {
+    if (!isPlaying || settings.musicTrack === 'none' || settings.musicVolume <= 0) {
+      stopPreviewMusic();
+      return;
+    }
+    startPreviewMusic(settings.musicTrack, settings.musicVolume, currentTimeRef.current / 1000);
+    return () => stopPreviewMusic();
+  }, [isPlaying, settings.musicTrack, settings.customMusicName]);
+
+  useEffect(() => {
+    if (isPlaying) {
+      updatePreviewMusicVolume(settings.musicVolume);
+    }
+  }, [isPlaying, settings.musicVolume]);
+
+  // Deterministic live animation loop + Web Audio SFX
   useEffect(() => {
     if (!isPlaying) {
-      stopLiveCommentary();
       return;
     }
 
@@ -127,26 +187,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
       const next = Math.min(timeline.totalDurationMs, prev + dt);
       currentTimeRef.current = next;
 
-      if (settings.soundEnabled) {
+      if (settings.soundEnabled && settings.sfxVolume > 0) {
         for (let i = 0; i < timeline.soundCues.length; i++) {
           const cue = timeline.soundCues[i];
           if (cue.timeMs > prev && cue.timeMs <= next && i !== lastFiredCueIndexRef.current) {
             lastFiredCueIndexRef.current = i;
-            playSoundCue(cue.kind);
-          }
-        }
-      }
-
-      if (settings.voiceOverEnabled) {
-        for (let i = 0; i < timeline.narrationCues.length; i++) {
-          const nCue = timeline.narrationCues[i];
-          if (
-            nCue.timeMs >= prev &&
-            nCue.timeMs <= next &&
-            i !== lastSpokenCueIndexRef.current
-          ) {
-            lastSpokenCueIndexRef.current = i;
-            speakLiveCommentary(nCue.text, settings.speed);
+            playSoundCue(cue.kind, settings.sfxVolume);
           }
         }
       }
@@ -163,7 +209,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, settings.soundEnabled, settings.voiceOverEnabled, settings.speed, timeline]);
+  }, [isPlaying, settings.soundEnabled, settings.sfxVolume, timeline]);
 
   const frameState = useMemo(
     () => getFrameStateAtTime(timeline, currentTimeMs),
@@ -186,8 +232,9 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
       frameState,
       settings,
       pieces,
+      logoImage,
     );
-  }, [resolution, game, timeline, frameState, settings, pieces]);
+  }, [resolution, game, timeline, frameState, settings, pieces, logoImage]);
 
   // Keep active move visible in side panel
   useEffect(() => {
@@ -200,56 +247,109 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     }
   }, [frameState.activeMoveIndex]);
 
-  const jumpToMoveIndex = (idx: number, playAudio = false) => {
-    setIsPlaying(false);
-    stopLiveCommentary();
-    if (idx < 0) {
-      const startPos = settings.showIntroCard ? 2100 : 0;
-      currentTimeRef.current = startPos;
-      setCurrentTimeMs(startPos);
-      lastFiredCueIndexRef.current = -1;
-      lastSpokenCueIndexRef.current = -1;
-      return;
-    }
-    const clamped = Math.max(0, Math.min(timeline.activeMoves.length - 1, idx));
-    const seg = timeline.segments.find(
-      (s) => s.type === 'move' && s.moveIndex === clamped,
-    );
-    if (seg) {
-      const settledMs = seg.startMs + (seg.animDurationMs ?? 180);
-      currentTimeRef.current = settledMs;
-      setCurrentTimeMs(settledMs);
-      lastFiredCueIndexRef.current = clamped;
-      lastSpokenCueIndexRef.current = clamped;
-      if (playAudio && settings.soundEnabled && timeline.soundCues[clamped]) {
-        playSoundCue(timeline.soundCues[clamped].kind);
+  const jumpToMoveIndex = useCallback(
+    (idx: number, playAudio = false) => {
+      setIsPlaying(false);
+      if (idx < 0) {
+        const startPos = settings.showIntroCard ? 2100 : 0;
+        currentTimeRef.current = startPos;
+        setCurrentTimeMs(startPos);
+        lastFiredCueIndexRef.current = -1;
+        return;
       }
-    }
-  };
+      const clamped = Math.max(0, Math.min(timeline.activeMoves.length - 1, idx));
+      const seg = timeline.segments.find(
+        (s) => s.type === 'move' && s.moveIndex === clamped,
+      );
+      if (seg) {
+        const settledMs = seg.startMs + (seg.animDurationMs ?? 180);
+        currentTimeRef.current = settledMs;
+        setCurrentTimeMs(settledMs);
+        lastFiredCueIndexRef.current = clamped;
+        if (playAudio && settings.soundEnabled && settings.sfxVolume > 0 && timeline.soundCues[clamped]) {
+          playSoundCue(timeline.soundCues[clamped].kind, settings.sfxVolume);
+        }
+      }
+    },
+    [settings.showIntroCard, settings.soundEnabled, settings.sfxVolume, timeline],
+  );
 
-  const handleStepBack = () => {
+  const handleStepBack = useCallback(() => {
     if (frameState.activeMoveIndex <= 0) {
       jumpToMoveIndex(-1);
     } else {
       jumpToMoveIndex(frameState.activeMoveIndex - 1, true);
     }
-  };
+  }, [frameState.activeMoveIndex, jumpToMoveIndex]);
 
-  const handleStepForward = () => {
+  const handleStepForward = useCallback(() => {
     if (frameState.activeMoveIndex < timeline.activeMoves.length - 1) {
       jumpToMoveIndex(frameState.activeMoveIndex + 1, true);
     }
-  };
+  }, [frameState.activeMoveIndex, timeline.activeMoves.length, jumpToMoveIndex]);
 
-  const togglePlay = () => {
-    if (currentTimeMs >= timeline.totalDurationMs - 20) {
+  const togglePlay = useCallback(() => {
+    if (currentTimeRef.current >= timeline.totalDurationMs - 20) {
       currentTimeRef.current = 0;
       setCurrentTimeMs(0);
       lastFiredCueIndexRef.current = -1;
-      lastSpokenCueIndexRef.current = -1;
     }
     setIsPlaying((p) => !p);
-  };
+  }, [timeline.totalDurationMs]);
+
+  // Global Keyboard Shortcuts (Space, ArrowLeft/Right, Home/End, F, M)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        handleStepBack();
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        handleStepForward();
+      } else if (e.code === 'Home') {
+        e.preventDefault();
+        setIsPlaying(false);
+        currentTimeRef.current = 0;
+        lastFiredCueIndexRef.current = -1;
+        setCurrentTimeMs(0);
+      } else if (e.code === 'End') {
+        e.preventDefault();
+        jumpToMoveIndex(timeline.activeMoves.length - 1, true);
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        onToggleOrientation();
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        onToggleSound();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    togglePlay,
+    handleStepBack,
+    handleStepForward,
+    jumpToMoveIndex,
+    timeline.activeMoves.length,
+    onToggleOrientation,
+    onToggleSound,
+  ]);
 
   const moveRows = useMemo(() => {
     const rows: Array<{
@@ -286,32 +386,177 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     });
   };
 
+  const handleCopyFen = async () => {
+    const fen = activeMove ? activeMove.fenAfter : game.initialFen;
+    try {
+      await navigator.clipboard.writeText(fen);
+      setJustCopiedFen(true);
+      window.setTimeout(() => setJustCopiedFen(false), 1800);
+    } catch {
+      // Fallback ignored in restricted environments
+    }
+  };
+
+  // Interactive pointer mapping onto chess squares
+  const pointerToSquare = (clientX: number, clientY: number): string | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const scaleX = resolution.width / rect.width;
+    const scaleY = resolution.height / rect.height;
+    const cx = (clientX - rect.left) * scaleX;
+    const cy = (clientY - rect.top) * scaleY;
+
+    const { boardX, boardY, boardSize, sqSize } = boardLayout;
+    if (cx < boardX || cx >= boardX + boardSize || cy < boardY || cy >= boardY + boardSize) {
+      return null;
+    }
+
+    const visualCol = Math.floor((cx - boardX) / sqSize);
+    const visualRow = Math.floor((cy - boardY) / sqSize);
+    const flipped = settings.orientation === 'black';
+    const col = flipped ? 7 - visualCol : visualCol;
+    const row = flipped ? 7 - visualRow : visualRow;
+
+    if (col < 0 || col > 7 || row < 0 || row > 7) return null;
+    return `${String.fromCharCode(97 + col)}${8 - row}`;
+  };
+
+  const squareToPercentCenter = (sq: string): { x: number; y: number } | null => {
+    if (!isValidSquare(sq)) return null;
+    const col = sq.charCodeAt(0) - 97;
+    const row = 8 - Number(sq[1]);
+    const flipped = settings.orientation === 'black';
+    const visualCol = flipped ? 7 - col : col;
+    const visualRow = flipped ? 7 - row : row;
+    const { boardX, boardY, sqSize } = boardLayout;
+    const px = boardX + (visualCol + 0.5) * sqSize;
+    const py = boardY + (visualRow + 0.5) * sqSize;
+    return {
+      x: (px / resolution.width) * 100,
+      y: (py / resolution.height) * 100,
+    };
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!activeMove || frameState.phase !== 'board') return;
+    const isRightClick = e.button === 2;
+    if (!drawMode && !isRightClick) return;
+
+    const sq = pointerToSquare(e.clientX, e.clientY);
+    if (!sq) return;
+
+    e.preventDefault();
+    isDrawingPointerRef.current = true;
+    setDragOriginSquare(sq);
+    setDragHoverSquare(sq);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingPointerRef.current) return;
+    const sq = pointerToSquare(e.clientX, e.clientY);
+    if (sq && sq !== dragHoverSquare) {
+      setDragHoverSquare(sq);
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingPointerRef.current) return;
+    isDrawingPointerRef.current = false;
+    const endSq = pointerToSquare(e.clientX, e.clientY) ?? dragHoverSquare;
+    const startSq = dragOriginSquare;
+    setDragOriginSquare(null);
+    setDragHoverSquare(null);
+
+    if (!activeMove || !startSq || !endSq) return;
+
+    if (startSq === endSq) {
+      // Toggle square highlight mark
+      const exists = activeMove.squareMarks.some(
+        (m) => m.square === startSq && m.color === arrowColor,
+      );
+      const filtered = activeMove.squareMarks.filter((m) => m.square !== startSq);
+      onUpdateMoveOverride(activeMove.ply, {
+        squareMarks: exists ? filtered : [...filtered, { square: startSq, color: arrowColor }],
+      });
+    } else {
+      // Toggle arrow between startSq and endSq
+      const exists = activeMove.arrows.some(
+        (a) => a.from === startSq && a.to === endSq && a.color === arrowColor,
+      );
+      const filtered = activeMove.arrows.filter(
+        (a) => !(a.from === startSq && a.to === endSq),
+      );
+      onUpdateMoveOverride(activeMove.ply, {
+        arrows: exists
+          ? filtered
+          : [...filtered, { from: startSq, to: endSq, color: arrowColor }],
+      });
+    }
+  };
+
+  const dragStartPct = dragOriginSquare ? squareToPercentCenter(dragOriginSquare) : null;
+  const dragEndPct = dragHoverSquare ? squareToPercentCenter(dragHoverSquare) : null;
+
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-5">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="min-w-0">
           <h2 className="text-base font-bold text-gray-900">2. Preview & Scrub</h2>
-          <p className="text-xs text-gray-500 mt-0.5 truncate">
+          <p className="text-xs text-gray-500 mt-0.5 truncate tabular-nums">
             {settings.whiteDisplayName} vs {settings.blackDisplayName} ·{' '}
             {game.metadata.opening ? `${game.metadata.opening} · ` : ''}
             {timeline.activeMoves.length} moves · {formatTime(timeline.totalDurationMs)}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDrawMode((v) => !v)}
+            title="Toggle click-and-drag arrow drawing on the board"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
+              drawMode
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-gray-100 text-gray-700 border-transparent hover:bg-gray-200'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            {drawMode ? 'Drawing Arrows' : 'Draw Arrows'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSafeZones((v) => !v)}
+            title="Preview TikTok / Shorts / Reels UI safe zones (hidden in export)"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
+              showSafeZones
+                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                : 'bg-gray-100 text-gray-700 border-transparent hover:bg-gray-200'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Safe Zones
+          </button>
+
           <button
             type="button"
             onClick={onToggleOrientation}
-            title="Flip board perspective"
+            title="Flip board perspective (Shortcut: F)"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
             Flip ({settings.orientation === 'white' ? 'White' : 'Black'})
           </button>
+
           <button
             type="button"
             onClick={onToggleSound}
             aria-label={settings.soundEnabled ? 'Mute preview sound' : 'Unmute preview sound'}
+            title="Mute / Unmute audio (Shortcut: M)"
             className="p-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer shrink-0"
           >
             {settings.soundEnabled ? (
@@ -327,14 +572,81 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         {/* Canvas Video Viewport */}
         <div className="md:col-span-7 flex flex-col items-center">
           <div className="w-full rounded-xl bg-gray-950 p-3 flex items-center justify-center">
-            <canvas
-              ref={canvasRef}
-              width={resolution.width}
-              height={resolution.height}
-              className={`rounded-lg shadow-md max-w-full h-auto ${
-                settings.aspectRatio === '9:16' ? 'max-h-[540px] w-auto' : 'w-full'
+            <div
+              className={`relative inline-flex items-center justify-center ${
+                settings.aspectRatio === '9:16' ? 'max-h-[540px]' : 'w-full'
               }`}
-            />
+            >
+              <canvas
+                ref={canvasRef}
+                width={resolution.width}
+                height={resolution.height}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerCancel={handleCanvasPointerUp}
+                className={`rounded-lg shadow-md max-w-full h-auto touch-none ${
+                  settings.aspectRatio === '9:16' ? 'max-h-[540px] w-auto' : 'w-full'
+                } ${drawMode && activeMove ? 'cursor-crosshair' : 'cursor-default'}`}
+              />
+
+              {/* Live SVG Preview of Dragged Arrow */}
+              {dragStartPct && dragEndPct && dragOriginSquare !== dragHoverSquare && (
+                <svg
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  className="pointer-events-none absolute inset-0 w-full h-full"
+                >
+                  <line
+                    x1={dragStartPct.x}
+                    y1={dragStartPct.y}
+                    x2={dragEndPct.x}
+                    y2={dragEndPct.y}
+                    stroke={
+                      ANNOTATION_SWATCHES.find((s) => s.id === arrowColor)?.dot ?? '#22C55E'
+                    }
+                    strokeWidth="1.6"
+                    strokeOpacity="0.85"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
+
+              {/* Preview-only TikTok / Reels / Shorts Safe Zone Guides */}
+              {showSafeZones && (
+                <div className="pointer-events-none absolute inset-0 rounded-lg overflow-hidden">
+                  {settings.aspectRatio === '9:16' ? (
+                    <>
+                      {/* Top mobile status / search area */}
+                      <div className="absolute inset-x-0 top-0 h-[10%] bg-amber-500/15 border-b border-dashed border-amber-400/80 flex items-end justify-center pb-1">
+                        <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
+                          Platform Top UI
+                        </span>
+                      </div>
+                      {/* Right-hand engagement rail */}
+                      <div className="absolute right-0 bottom-[21%] w-[16%] h-[42%] bg-amber-500/15 border-l border-t border-b border-dashed border-amber-400/80 flex items-center justify-center">
+                        <span className="text-[9px] font-semibold text-amber-200 -rotate-90 whitespace-nowrap">
+                          Like / Share Rail
+                        </span>
+                      </div>
+                      {/* Bottom caption & audio track area */}
+                      <div className="absolute inset-x-0 bottom-0 h-[19%] bg-amber-500/15 border-t border-dashed border-amber-400/80 flex items-start justify-center pt-1.5">
+                        <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
+                          Caption &amp; Sound Bar Zone
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="absolute inset-[6%] border border-dashed border-amber-400/80 rounded flex items-start justify-end p-1.5">
+                      <span className="text-[10px] font-semibold text-amber-200 bg-black/50 px-1.5 py-0.5 rounded">
+                        16:9 Action Safe Margin
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Scrub Timeline Slider */}
@@ -347,17 +659,15 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               value={currentTimeMs}
               onChange={(e) => {
                 setIsPlaying(false);
-                stopLiveCommentary();
                 const val = Number(e.target.value);
                 currentTimeRef.current = val;
                 lastFiredCueIndexRef.current = -1;
-                lastSpokenCueIndexRef.current = -1;
                 setCurrentTimeMs(val);
               }}
               aria-label="Scrub video timeline"
               className="w-full accent-emerald-700 cursor-pointer"
             />
-            <div className="flex items-center justify-between text-xs font-mono text-gray-500">
+            <div className="flex items-center justify-between text-xs font-mono tabular-nums text-gray-500">
               <span>{formatTime(currentTimeMs)}</span>
               <span>
                 {activeMove
@@ -378,13 +688,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               type="button"
               onClick={() => {
                 setIsPlaying(false);
-                stopLiveCommentary();
                 currentTimeRef.current = 0;
                 lastFiredCueIndexRef.current = -1;
-                lastSpokenCueIndexRef.current = -1;
                 setCurrentTimeMs(0);
               }}
               aria-label="Jump to start"
+              title="Jump to start (Home)"
               className="p-2.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
             >
               <SkipBack className="w-4 h-4" />
@@ -393,6 +702,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               type="button"
               onClick={handleStepBack}
               aria-label="Previous move"
+              title="Previous move (Left Arrow)"
               className="p-2.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -400,6 +710,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
             <button
               type="button"
               onClick={togglePlay}
+              title="Play / Pause (Space)"
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {isPlaying ? (
@@ -418,6 +729,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               type="button"
               onClick={handleStepForward}
               aria-label="Next move"
+              title="Next move (Right Arrow)"
               className="p-2.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
@@ -426,11 +738,16 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               type="button"
               onClick={() => jumpToMoveIndex(timeline.activeMoves.length - 1, true)}
               aria-label="Jump to final move"
+              title="Jump to final move (End)"
               className="p-2.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
             >
               <SkipForward className="w-4 h-4" />
             </button>
           </div>
+
+          <p className="mt-2.5 text-[11px] text-gray-400 text-center">
+            Space Play · Left/Right Step · F Flip · M Mute · Right-drag board for arrows
+          </p>
         </div>
 
         {/* Move Notation + Selected Move Annotation Editor */}
@@ -438,7 +755,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
           <div className="border border-gray-200 rounded-xl bg-gray-50 flex flex-col h-[340px]">
             <div className="px-4 py-3 border-b border-gray-200 bg-white rounded-t-xl flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-gray-900">Move Notation</h3>
-              <span className="text-xs font-mono text-gray-500">
+              <span className="text-xs font-mono tabular-nums text-gray-500">
                 {game.excitingMovePlies.length} key moments
               </span>
             </div>
@@ -450,7 +767,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               {moveRows.map((row) => (
                 <div
                   key={`${row.moveNumber}-${row.white?.idx ?? 'b'}-${row.black?.idx ?? 'w'}`}
-                  className="grid grid-cols-[42px_1fr_1fr] items-center gap-1 py-1 text-xs font-mono"
+                  className="grid grid-cols-[42px_1fr_1fr] items-center gap-1 py-1 text-xs font-mono tabular-nums"
                 >
                   <span className="text-gray-400 pl-2 select-none">
                     {row.moveNumber}.
@@ -503,30 +820,54 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               ))}
             </div>
 
-            <div className="px-4 py-2 border-t border-gray-200 bg-white rounded-b-xl text-xs text-gray-500 flex items-center justify-between">
-              <span>Result: {settings.resultDisplay}</span>
-              <span>{game.metadata.date || 'Undated'}</span>
+            <div className="px-4 py-2 border-t border-gray-200 bg-white rounded-b-xl text-xs text-gray-500 flex items-center justify-between gap-2">
+              <span className="truncate">
+                Result: {settings.resultDisplay} · {game.metadata.date || 'Undated'}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyFen}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 hover:text-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {justCopiedFen ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-700" />
+                    Copied FEN
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Copy FEN
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
-          {/* Inline Move Badge, Arrow & Caption Editor */}
+          {/* Inline Move Badge, Arrow, Square Highlight & Caption Editor */}
           <div className="border border-gray-200 rounded-xl bg-gray-50 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-gray-900">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-gray-900 truncate">
                 {activeMove
                   ? `Annotate ${activeMove.moveNumber}${activeMove.color === 'w' ? '.' : '...'} ${activeMove.san}`
                   : 'Select a move to annotate'}
               </span>
-              {activeMove && activeMove.arrows.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateMoveOverride(activeMove.ply, { arrows: [] })}
-                  className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:text-red-700 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Clear arrows ({activeMove.arrows.length})
-                </button>
-              )}
+              {activeMove &&
+                (activeMove.arrows.length > 0 || activeMove.squareMarks.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateMoveOverride(activeMove.ply, {
+                        arrows: [],
+                        squareMarks: [],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:text-red-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Clear ({activeMove.arrows.length + activeMove.squareMarks.length})
+                  </button>
+                )}
             </div>
 
             {activeMove ? (
@@ -564,7 +905,26 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
                   className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:border-emerald-700 focus:outline-none"
                 />
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Color Swatches */}
+                  <div className="flex items-center gap-1 mr-1">
+                    {ANNOTATION_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        onClick={() => setArrowColor(sw.id)}
+                        aria-label={`${sw.label} annotation color`}
+                        title={`${sw.label} arrows & marks`}
+                        className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
+                          arrowColor === sw.id
+                            ? 'border-gray-900 scale-110'
+                            : 'border-white shadow-xs opacity-75 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: sw.dot }}
+                      />
+                    ))}
+                  </div>
+
                   <input
                     type="text"
                     value={arrowFrom}
@@ -572,7 +932,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
                     maxLength={2}
                     placeholder="f3"
                     aria-label="Arrow from square"
-                    className="w-12 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-mono text-center uppercase"
+                    className="w-11 rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
                   />
                   <span className="text-xs text-gray-400">→</span>
                   <input
@@ -582,21 +942,8 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
                     maxLength={2}
                     placeholder="h7"
                     aria-label="Arrow to square"
-                    className="w-12 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-mono text-center uppercase"
+                    className="w-11 rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
                   />
-                  <select
-                    value={arrowColor}
-                    onChange={(e) =>
-                      setArrowColor(e.target.value as BoardArrow['color'])
-                    }
-                    aria-label="Arrow color"
-                    className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800"
-                  >
-                    <option value="green">Green</option>
-                    <option value="red">Red</option>
-                    <option value="amber">Amber</option>
-                    <option value="blue">Blue</option>
-                  </select>
                   <button
                     type="button"
                     onClick={handleAddArrow}
@@ -609,7 +956,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               </>
             ) : (
               <p className="text-xs text-gray-500">
-                Click any move above to add !! / ? badges, tactical arrows, or on-screen captions.
+                Select or play a move above to add badges, captions, or draw arrows directly on the board.
               </p>
             )}
           </div>

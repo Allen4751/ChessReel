@@ -39,6 +39,10 @@ function makeDefaultSettings(game: ParsedGame): ReelSettings {
     showIntroCard: true,
     showOutroCard: true,
     soundEnabled: true,
+    sfxVolume: 0.85,
+    musicTrack: 'none',
+    musicVolume: 0.35,
+    dramaticHold: 'balanced',
     highlightMode: false,
     clipStartPly: 1,
     clipEndPly: game.moves.length,
@@ -46,11 +50,11 @@ function makeDefaultSettings(game: ParsedGame): ReelSettings {
     showOpening: true,
     showEvalBar: true,
     showClocks: true,
+    clockPreset: game.metadata.hasClocks ? 'pgn' : 'blitz-3',
     showCapturedMaterial: true,
     showMoveBadges: true,
-    voiceOverEnabled: false,
-    voiceMode: 'browser',
-    voiceName: 'Kore',
+    showCoordinates: true,
+    showCheckmateBanner: true,
     watermarkText: '',
     whiteDisplayName: game.metadata.white,
     blackDisplayName: game.metadata.black,
@@ -73,7 +77,6 @@ export default function App() {
     makeDefaultSettings(parsePgnGame(initialPreset.pgn)),
   );
   const [parseError, setParseError] = useState<string | null>(null);
-  const [hasStudioVoice, setHasStudioVoice] = useState(false);
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
@@ -91,16 +94,6 @@ export default function App() {
     () => applyMoveOverrides(baseGame, moveOverrides),
     [baseGame, moveOverrides],
   );
-
-  // Check server capabilities (studio TTS key availability)
-  useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((data: { hasStudioVoice?: boolean }) => {
-        setHasStudioVoice(Boolean(data?.hasStudioVoice));
-      })
-      .catch(() => {});
-  }, []);
 
   // Restore shared replay link if #reel=... is present on load
   useEffect(() => {
@@ -149,6 +142,11 @@ export default function App() {
         clipStartPly: 1,
         clipEndPly: game.moves.length,
         highlightMode: false,
+        clockPreset: game.metadata.hasClocks
+          ? 'pgn'
+          : prev.clockPreset === 'pgn'
+            ? 'blitz-3'
+            : prev.clockPreset,
       }));
       setExportError(null);
       if (exportedVideoUrl) {
@@ -324,7 +322,6 @@ export default function App() {
               excitingCount={effectiveGame.excitingMovePlies.length}
               totalMoves={effectiveGame.moves.length}
               hasClocksInPgn={effectiveGame.metadata.hasClocks}
-              hasStudioVoice={hasStudioVoice}
               detectedOpening={effectiveGame.metadata.opening}
               onChange={handleSettingsPatch}
               exportProgress={exportProgress}

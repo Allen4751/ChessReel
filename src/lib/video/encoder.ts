@@ -1,9 +1,8 @@
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { ParsedGame, ReelSettings } from '../chess/types';
-import { fetchStudioNarrationClips, type StudioVoiceClip } from '../audio/narrator';
 import { renderAudioTrackWav } from '../audio/sounds';
 import { buildTimeline, getFrameStateAtTime } from '../render/animator';
-import { getCanvasResolution, renderFrame } from '../render/board';
+import { getCanvasResolution, loadWatermarkLogo, renderFrame } from '../render/board';
 import { loadPieceImages } from '../render/pieces';
 
 export interface ExportProgress {
@@ -72,34 +71,7 @@ function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.92): Promise<U
 }
 
 /**
- * Picks up to 12 spaced narration cues (hook + dramatic moments + checkmate) so TTS stays concise and avoids overlap.
- */
-function selectVoiceCues(timeline: ReturnType<typeof buildTimeline>) {
-  const chosen: Array<{ id: string; timeMs: number; text: string }> = [];
-  let lastCueMs = -9999;
-
-  for (const cue of timeline.narrationCues) {
-    const isHookOrFinal =
-      cue.moveIndex === -1 || cue.moveIndex === timeline.activeMoves.length - 1;
-    const move = cue.moveIndex >= 0 ? timeline.activeMoves[cue.moveIndex] : null;
-    const isImportant = isHookOrFinal || Boolean(move?.isExciting || move?.comment || move?.badge);
-
-    if (isImportant && cue.timeMs - lastCueMs >= 1600) {
-      chosen.push({
-        id: `cue_${cue.moveIndex}`,
-        timeMs: cue.timeMs,
-        text: cue.text,
-      });
-      lastCueMs = cue.timeMs;
-      if (chosen.length >= 12) break;
-    }
-  }
-
-  return chosen;
-}
-
-/**
- * Renders deterministic 30fps frames + synthesized audio (and optional studio voice-over) to H.264 MP4.
+ * Renders deterministic 30fps frames + board sound effects to H.264 MP4.
  */
 export async function exportGameToMp4(
   game: ParsedGame,
@@ -118,26 +90,14 @@ export async function exportGameToMp4(
     message: 'Loading video encoder engine...',
   });
 
-  const [ffmpeg, pieces] = await Promise.all([
+  const [ffmpeg, pieces, logoImage] = await Promise.all([
     getFFmpeg(),
     loadPieceImages(settings.pieceSet),
+    loadWatermarkLogo(settings.watermarkLogoDataUrl),
   ]);
 
   if (signal?.aborted) {
     throw new DOMException('Export cancelled', 'AbortError');
-  }
-
-  let voiceClips: StudioVoiceClip[] = [];
-  if (settings.voiceOverEnabled && settings.voiceMode === 'studio') {
-    const selectedCues = selectVoiceCues(timeline);
-    if (selectedCues.length > 0) {
-      onProgress({
-        stage: 'loading',
-        percent: 8,
-        message: 'Generating studio voice-over narration...',
-      });
-      voiceClips = await fetchStudioNarrationClips(selectedCues, settings.voiceName, signal);
-    }
   }
 
   const canvas = document.createElement('canvas');
@@ -159,7 +119,7 @@ export async function exportGameToMp4(
 
       const timeMs = (frameIdx / fps) * 1000;
       const frameState = getFrameStateAtTime(timeline, timeMs);
-      renderFrame(ctx, width, height, game, timeline, frameState, settings, pieces);
+      renderFrame(ctx, width, height, game, timeline, frameState, settings, pieces, logoImage);
 
       const fileName = `frame_${String(frameIdx).padStart(5, '0')}.jpg`;
       const jpegBytes = await canvasToJpegBytes(canvas, 0.92);
@@ -167,7 +127,7 @@ export async function exportGameToMp4(
       writtenFiles.push(fileName);
 
       if (frameIdx % 5 === 0 || frameIdx === totalFrames - 1) {
-        const pct = 12 + Math.round(((frameIdx + 1) / totalFrames) * 50);
+        const pct = 8 + Math.round(((frameIdx + 1) / totalFrames) * 54);
         onProgress({
           stage: 'rendering',
           percent: pct,
@@ -176,15 +136,22 @@ export async function exportGameToMp4(
       }
     }
 
-    // 2. Write synthesized board sound + optional studio voice track
-    const hasAudio = settings.soundEnabled || voiceClips.length > 0;
-    if (hasAudio) {
-      const soundCues = settings.soundEnabled ? timeline.soundCues : [];
+    // 2. Write synthesized board sound + background music track if either is enabled
+    const hasAudioTrack =
+      (settings.soundEnabled && settings.sfxVolume > 0) ||
+      (settings.musicTrack !== 'none' && settings.musicVolume > 0);
+
+    if (hasAudioTrack) {
       const wavBytes = renderAudioTrackWav(
-        soundCues,
+        timeline.soundCues,
         timeline.totalDurationMs,
+        {
+          soundEnabled: settings.soundEnabled,
+          sfxVolume: settings.sfxVolume,
+          musicTrack: settings.musicTrack,
+          musicVolume: settings.musicVolume,
+        },
         44100,
-        voiceClips,
       );
       await ffmpeg.writeFile('audio.wav', wavBytes);
       writtenFiles.push('audio.wav');
@@ -214,7 +181,7 @@ export async function exportGameToMp4(
     const outputName = 'chessreel_output.mp4';
     writtenFiles.push(outputName);
 
-    const args = hasAudio
+    const args = hasAudioTrack
       ? [
           '-framerate',
           String(fps),

@@ -1,30 +1,37 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
   Download,
   Film,
+  ImagePlus,
   Loader2,
+  Music,
   Share2,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
   AspectRatio,
   BackgroundStyle,
   BoardTheme,
+  ClockPreset,
+  DramaticHoldLevel,
+  MusicTrackId,
   PieceSetId,
   PlaybackSpeed,
   ReelSettings,
 } from '../lib/chess/types';
-import type { ExportProgress } from '../lib/video/encoder';
+import { decodeUploadedAudioFile, setCustomMusicData } from '../lib/audio/music';
 import { playSoundCue } from '../lib/audio/sounds';
+import type { ExportProgress } from '../lib/video/encoder';
 
 interface CustomizePanelProps {
   settings: ReelSettings;
   excitingCount: number;
   totalMoves: number;
   hasClocksInPgn: boolean;
-  hasStudioVoice: boolean;
   detectedOpening?: string;
   onChange: (patch: Partial<ReelSettings>) => void;
   exportProgress: ExportProgress | null;
@@ -48,12 +55,39 @@ const HOOK_SUGGESTIONS = [
   'Never resign too early!',
 ];
 
+async function resizeLogoToSquareDataUrl(file: File, size = 128): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process image.'));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   settings,
   excitingCount,
   totalMoves,
   hasClocksInPgn,
-  hasStudioVoice,
   detectedOpening,
   onChange,
   exportProgress,
@@ -68,6 +102,12 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   justCopiedLink,
 }) => {
   const [activeTab, setActiveTab] = useState<CustomizeTab>('look');
+  const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
+  const [isDecodingAudio, setIsDecodingAudio] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const speeds: Array<{ value: PlaybackSpeed; label: string }> = [
     { value: 0.25, label: '0.25x' },
@@ -85,6 +125,41 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
     { id: 'audio', label: 'Audio' },
   ];
 
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAudioUploadError(null);
+    setIsDecodingAudio(true);
+    try {
+      const { samples, durationSec } = await decodeUploadedAudioFile(file, 44100);
+      setCustomMusicData(samples, 44100);
+      onChange({
+        musicTrack: 'custom',
+        customMusicName: `${file.name} (${Math.round(durationSec)}s)`,
+      });
+    } catch (err) {
+      setAudioUploadError(
+        err instanceof Error ? err.message : 'Could not decode that audio file.',
+      );
+    } finally {
+      setIsDecodingAudio(false);
+    }
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoError(null);
+    try {
+      const dataUrl = await resizeLogoToSquareDataUrl(file, 128);
+      onChange({ watermarkLogoDataUrl: dataUrl });
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Could not load logo image.');
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Step 3: Tabbed Customize Panel */}
@@ -92,7 +167,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
         <div>
           <h2 className="text-base font-bold text-gray-900">3. Customize Reel</h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            Style boards, pieces, clip trim, overlays, and voice-over
+            Style boards, pacing, overlays, sound effects, and music
           </p>
         </div>
 
@@ -240,11 +315,23 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                     }`}
                   >
                     <div className="text-xs font-semibold">{ratio.label}</div>
-                    <div className="text-[11px] font-mono opacity-75">{ratio.sub}</div>
+                    <div className="text-[11px] font-mono tabular-nums opacity-75">{ratio.sub}</div>
                   </button>
                 ))}
               </div>
             </div>
+
+            <label className="flex items-center justify-between gap-2 cursor-pointer pt-2 border-t border-gray-100">
+              <span className="text-xs font-medium text-gray-800">
+                Board Coordinates (a–h, 1–8)
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.showCoordinates}
+                onChange={(e) => onChange({ showCoordinates: e.target.checked })}
+                className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+              />
+            </label>
           </div>
         )}
 
@@ -270,7 +357,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                     key={sp.value}
                     type="button"
                     onClick={() => onChange({ speed: sp.value })}
-                    className={`py-1.5 text-xs font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`py-1.5 text-xs font-mono tabular-nums font-semibold rounded-md transition-colors cursor-pointer ${
                       settings.speed === sp.value
                         ? 'bg-white text-gray-900 shadow-xs'
                         : 'text-gray-600 hover:text-gray-900'
@@ -282,10 +369,42 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
               </div>
             </div>
 
+            {/* Dramatic Hold on Key Moves */}
+            <div className="pt-2 border-t border-gray-100">
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-gray-700">
+                  Pause on Key Moves (!! / ? / Captions)
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-gray-100 rounded-lg">
+                {([
+                  { id: 'off', label: 'Uniform' },
+                  { id: 'balanced', label: 'Balanced' },
+                  { id: 'dramatic', label: 'Dramatic' },
+                ] as Array<{ id: DramaticHoldLevel; label: string }>).map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => onChange({ dramaticHold: lvl.id })}
+                    className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      settings.dramaticHold === lvl.id
+                        ? 'bg-white text-gray-900 shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    {lvl.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1.5">
+                Gives viewers extra time on checks, sacrifices, blunders, and captions.
+              </p>
+            </div>
+
             {/* Clip Range Trimming */}
             <div className="pt-2 border-t border-gray-100 space-y-2.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-700">
+                <label className="text-xs font-semibold text-gray-700 tabular-nums">
                   Clip Trim Range (Ply 1–{totalMoves})
                 </label>
                 <div className="flex items-center gap-2">
@@ -322,10 +441,13 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                     max={settings.clipEndPly}
                     value={settings.clipStartPly}
                     onChange={(e) => {
-                      const val = Math.max(1, Math.min(settings.clipEndPly, Number(e.target.value) || 1));
+                      const val = Math.max(
+                        1,
+                        Math.min(settings.clipEndPly, Number(e.target.value) || 1),
+                      );
                       onChange({ clipStartPly: val });
                     }}
-                    className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-xs font-mono text-gray-900"
+                    className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-xs font-mono tabular-nums text-gray-900"
                   />
                 </div>
                 <div>
@@ -344,7 +466,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                       );
                       onChange({ clipEndPly: val });
                     }}
-                    className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-xs font-mono text-gray-900"
+                    className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-xs font-mono tabular-nums text-gray-900"
                   />
                 </div>
               </div>
@@ -357,7 +479,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                     Highlight Reel Mode
                   </span>
                   <span className="text-[11px] text-gray-500">
-                    Focus on {excitingCount} tactical captures, checks & mates
+                    Focus on {excitingCount} tactical captures, checks &amp; mates
                   </span>
                 </div>
                 <input
@@ -419,7 +541,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
 
               <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
                 <span className="text-xs font-medium text-gray-800">
-                  Captured Material & Advantage
+                  Captured Material &amp; Advantage
                 </span>
                 <input
                   type="checkbox"
@@ -443,6 +565,18 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
 
               <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
                 <span className="text-xs font-medium text-gray-800">
+                  Checkmate Victory Banner
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.showCheckmateBanner}
+                  onChange={(e) => onChange({ showCheckmateBanner: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                <span className="text-xs font-medium text-gray-800">
                   Opening Name{detectedOpening ? ` (${detectedOpening})` : ''}
                 </span>
                 <input
@@ -453,21 +587,39 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
-                <span className="text-xs font-medium text-gray-800">
-                  Live PGN Clocks {!hasClocksInPgn ? '(no clk in PGN)' : ''}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.showClocks}
-                  onChange={(e) => onChange({ showClocks: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
-                />
-              </label>
+              <div className="space-y-1.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                  <span className="text-xs font-medium text-gray-800">
+                    Player Clocks
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showClocks}
+                    onChange={(e) => onChange({ showClocks: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                  />
+                </label>
+                {settings.showClocks && (
+                  <select
+                    value={settings.clockPreset}
+                    onChange={(e) => onChange({ clockPreset: e.target.value as ClockPreset })}
+                    aria-label="Clock source"
+                    className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800"
+                  >
+                    <option value="pgn">
+                      {hasClocksInPgn ? 'Use PGN Timestamps' : 'PGN Timestamps (none in game)'}
+                    </option>
+                    <option value="bullet-1">Simulate 1+0 Bullet</option>
+                    <option value="blitz-3">Simulate 3+2 Blitz</option>
+                    <option value="blitz-5">Simulate 5+0 Blitz</option>
+                    <option value="rapid-10">Simulate 10+0 Rapid</option>
+                  </select>
+                )}
+              </div>
 
               <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
                 <span className="text-xs font-medium text-gray-800">
-                  Intro & Outro Cards
+                  Intro &amp; Outro Cards
                 </span>
                 <input
                   type="checkbox"
@@ -483,7 +635,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
               </label>
             </div>
 
-            <div className="space-y-2 pt-2 border-t border-gray-100">
+            <div className="space-y-2.5 pt-2 border-t border-gray-100">
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-medium text-gray-600 mb-1">
@@ -523,7 +675,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                    Watermark
+                    Watermark Text
                   </label>
                   <input
                     type="text"
@@ -535,123 +687,203 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Channel Logo / Avatar Upload */}
+              <div>
+                <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                  Channel Logo / Avatar (optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="hidden"
+                  />
+                  {settings.watermarkLogoDataUrl ? (
+                    <>
+                      <img
+                        src={settings.watermarkLogoDataUrl}
+                        alt="Watermark logo preview"
+                        className="w-8 h-8 rounded-full object-cover border border-gray-200 shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-md border border-gray-300 bg-white text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer whitespace-nowrap"
+                      >
+                        Change Logo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChange({ watermarkLogoDataUrl: undefined })}
+                        aria-label="Remove logo"
+                        className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => logoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-gray-300 bg-white text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      Upload Logo
+                    </button>
+                  )}
+                </div>
+                {logoError && (
+                  <p className="text-[11px] text-red-600 mt-1">{logoError}</p>
+                )}
+              </div>
             </div>
           </div>
         )}
 
-        {/* TAB 4: AUDIO & VOICE-OVER */}
+        {/* TAB 4: AUDIO & MUSIC */}
         {activeTab === 'audio' && (
-          <div className="space-y-3.5">
-            <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
-              <div>
-                <span className="text-xs font-semibold text-gray-800 block">
-                  Wooden Board Sound Effects
-                </span>
-                <span className="text-[11px] text-gray-500">
-                  Chess-style piece taps, captures, castles & checks
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.soundEnabled}
-                onChange={(e) => onChange({ soundEnabled: e.target.checked })}
-                className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
-              />
-            </label>
-
-            {settings.soundEnabled && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-gray-500 mr-1">Test:</span>
-                {(['move', 'capture', 'castle', 'check'] as const).map((kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    onClick={() => playSoundCue(kind)}
-                    className="px-2 py-1 text-[11px] font-medium capitalize rounded border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 cursor-pointer"
-                  >
-                    {kind}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="pt-2 border-t border-gray-100 space-y-3">
-              <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+          <div className="space-y-4">
+            {/* Wooden Board SFX */}
+            <div className="space-y-2.5">
+              <label className="flex items-center justify-between gap-3 cursor-pointer py-0.5">
                 <div>
                   <span className="text-xs font-semibold text-gray-800 block">
-                    Voice-Over Move Narration
+                    Wooden Board Sound Effects
                   </span>
                   <span className="text-[11px] text-gray-500">
-                    Spoken commentary for moves & key moments
+                    Piece taps, captures, castles &amp; checks
                   </span>
                 </div>
                 <input
                   type="checkbox"
-                  checked={settings.voiceOverEnabled}
-                  onChange={(e) => onChange({ voiceOverEnabled: e.target.checked })}
+                  checked={settings.soundEnabled}
+                  onChange={(e) => onChange({ soundEnabled: e.target.checked })}
                   className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
                 />
               </label>
 
-              {settings.voiceOverEnabled && (
-                <div className="space-y-2.5 bg-gray-50 border border-gray-200 rounded-lg p-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-700 mb-1.5">
-                      Narration Mode
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onChange({ voiceMode: 'browser' })}
-                        className={`px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer ${
-                          settings.voiceMode === 'browser'
-                            ? 'bg-white border-emerald-700 text-emerald-900'
-                            : 'bg-transparent border-gray-200 text-gray-600'
-                        }`}
-                      >
-                        Live Browser Speech
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChange({ voiceMode: 'studio' })}
-                        className={`px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer ${
-                          settings.voiceMode === 'studio'
-                            ? 'bg-white border-emerald-700 text-emerald-900'
-                            : 'bg-transparent border-gray-200 text-gray-600'
-                        }`}
-                      >
-                        Studio AI (MP4 Audio)
-                      </button>
-                    </div>
+              {settings.soundEnabled && (
+                <>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-gray-500 w-16 shrink-0">
+                      SFX Vol
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={settings.sfxVolume}
+                      onChange={(e) => onChange({ sfxVolume: Number(e.target.value) })}
+                      className="flex-1 accent-emerald-700 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono tabular-nums text-gray-600 w-9 text-right">
+                      {Math.round(settings.sfxVolume * 100)}%
+                    </span>
                   </div>
 
-                  {settings.voiceMode === 'studio' && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-gray-700 mb-1">
-                        Commentator Voice
-                      </label>
-                      <select
-                        value={settings.voiceName}
-                        onChange={(e) =>
-                          onChange({
-                            voiceName: e.target.value as ReelSettings['voiceName'],
-                          })
-                        }
-                        className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-gray-500 mr-1">Test:</span>
+                    {(['move', 'capture', 'castle', 'check'] as const).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => playSoundCue(kind, settings.sfxVolume)}
+                        className="px-2.5 py-1 text-[11px] font-medium capitalize rounded border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 cursor-pointer"
                       >
-                        <option value="Kore">Kore (Clear & Balanced)</option>
-                        <option value="Puck">Puck (Energetic)</option>
-                        <option value="Charon">Charon (Deep & Calm)</option>
-                        <option value="Fenrir">Fenrir (Dramatic)</option>
-                        <option value="Zephyr">Zephyr (Bright)</option>
-                      </select>
-                      {!hasStudioVoice && (
-                        <p className="mt-1.5 text-[11px] text-amber-700">
-                          Studio AI MP4 voice requires a Gemini API key in Settings &gt; Secrets. Live Browser Speech works without a key.
-                        </p>
-                      )}
-                    </div>
-                  )}
+                        {kind}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Background Music Track */}
+            <div className="pt-3 border-t border-gray-100 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-gray-800 flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-emerald-700" />
+                  Background Music
+                </span>
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  onChange={handleAudioUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isDecodingAudio}
+                  onClick={() => audioInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-3 h-3" />
+                  {isDecodingAudio ? 'Loading...' : 'Upload MP3 / WAV'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {([
+                  { id: 'none', label: 'No Music' },
+                  { id: 'lofi', label: 'Warm Lo-Fi' },
+                  { id: 'tension', label: 'Tactical Suspense' },
+                  { id: 'cinematic', label: 'Grandmaster Pad' },
+                ] as Array<{ id: MusicTrackId; label: string }>).map((tr) => (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => onChange({ musicTrack: tr.id })}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-semibold text-left transition-colors cursor-pointer truncate ${
+                      settings.musicTrack === tr.id
+                        ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {tr.label}
+                  </button>
+                ))}
+              </div>
+
+              {settings.customMusicName && (
+                <button
+                  type="button"
+                  onClick={() => onChange({ musicTrack: 'custom' })}
+                  className={`w-full px-2.5 py-2 rounded-lg border text-xs font-semibold text-left truncate cursor-pointer ${
+                    settings.musicTrack === 'custom'
+                      ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                      : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  Custom: {settings.customMusicName}
+                </button>
+              )}
+
+              {audioUploadError && (
+                <p className="text-[11px] text-red-600">{audioUploadError}</p>
+              )}
+
+              {settings.musicTrack !== 'none' && (
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-[11px] text-gray-500 w-16 shrink-0">
+                    Music Vol
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={settings.musicVolume}
+                    onChange={(e) => onChange({ musicVolume: Number(e.target.value) })}
+                    className="flex-1 accent-emerald-700 cursor-pointer"
+                  />
+                  <span className="text-[11px] font-mono tabular-nums text-gray-600 w-9 text-right">
+                    {Math.round(settings.musicVolume * 100)}%
+                  </span>
                 </div>
               )}
             </div>
@@ -675,7 +907,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors cursor-pointer"
           >
             <Film className="w-4 h-4" />
-            Render & Export MP4
+            Render &amp; Export MP4
           </button>
         ) : (
           <div className="space-y-2.5">
@@ -684,7 +916,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
                 {exportProgress?.message || 'Preparing encoder...'}
               </span>
-              <span className="font-mono font-semibold text-gray-900">
+              <span className="font-mono tabular-nums font-semibold text-gray-900">
                 {exportProgress?.percent ?? 0}%
               </span>
             </div>

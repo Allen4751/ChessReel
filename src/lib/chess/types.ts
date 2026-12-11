@@ -9,17 +9,22 @@ export type AspectRatio = '9:16' | '16:9';
 export type PlaybackSpeed = 0.25 | 0.5 | 0.75 | 1 | 1.5 | 2;
 export type BoardOrientation = 'white' | 'black';
 
+export type MusicTrackId = 'none' | 'lofi' | 'tension' | 'cinematic' | 'custom';
+export type DramaticHoldLevel = 'off' | 'balanced' | 'dramatic';
+export type ClockPreset = 'pgn' | 'bullet-1' | 'blitz-3' | 'blitz-5' | 'rapid-10';
+export type AnnotationColor = 'green' | 'red' | 'amber' | 'blue';
+
 export type MoveBadge = '!!' | '!' | '!?' | '?!' | '?' | '??';
 
 export interface BoardArrow {
   from: string; // e.g. 'f3'
   to: string; // e.g. 'h7'
-  color: 'green' | 'red' | 'amber' | 'blue';
+  color: AnnotationColor;
 }
 
 export interface BoardSquareMark {
   square: string;
-  color: 'green' | 'red' | 'amber' | 'blue';
+  color: AnnotationColor;
 }
 
 export interface MaterialState {
@@ -71,7 +76,6 @@ export interface ParsedMove {
   badge?: MoveBadge;
   arrows: BoardArrow[];
   squareMarks: BoardSquareMark[];
-  narrationText: string;
 }
 
 export interface GameMetadata {
@@ -103,6 +107,7 @@ export interface MoveOverride {
   badge?: MoveBadge | null;
   comment?: string;
   arrows?: BoardArrow[];
+  squareMarks?: BoardSquareMark[];
 }
 
 export interface ReelSettings {
@@ -116,23 +121,28 @@ export interface ReelSettings {
   showIntroCard: boolean;
   showOutroCard: boolean;
   soundEnabled: boolean;
+  sfxVolume: number; // 0..1
+  musicTrack: MusicTrackId;
+  musicVolume: number; // 0..1
+  customMusicName?: string;
+  dramaticHold: DramaticHoldLevel;
   highlightMode: boolean; // Auto-detected exciting moments reel
   // Clip trimming (1-based ply indices)
   clipStartPly: number;
   clipEndPly: number;
-  // Overlays
+  // Overlays & HUD
   hookText: string;
   showOpening: boolean;
   showEvalBar: boolean;
   showClocks: boolean;
+  clockPreset: ClockPreset;
   showCapturedMaterial: boolean;
   showMoveBadges: boolean;
-  // Voice-over narration
-  voiceOverEnabled: boolean;
-  voiceMode: 'browser' | 'studio';
-  voiceName: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  showCoordinates: boolean;
+  showCheckmateBanner: boolean;
   // Branding & card fields
   watermarkText: string;
+  watermarkLogoDataUrl?: string;
   whiteDisplayName: string;
   blackDisplayName: string;
   resultDisplay: string;

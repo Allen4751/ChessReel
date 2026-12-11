@@ -91,15 +91,6 @@ const PIECE_VALUES: Record<PieceType, number> = {
   k: 0,
 };
 
-const PIECE_NAMES: Record<PieceType, string> = {
-  p: 'Pawn',
-  n: 'Knight',
-  b: 'Bishop',
-  r: 'Rook',
-  q: 'Queen',
-  k: 'King',
-};
-
 const COLOR_MAP: Record<string, BoardArrow['color']> = {
   G: 'green',
   R: 'red',
@@ -279,45 +270,6 @@ function extractInlineNags(pgnBody: string): Array<MoveBadge | undefined> {
   return result;
 }
 
-function buildNarrationSentence(
-  color: PieceColor,
-  piece: PieceType,
-  to: string,
-  isCapture: boolean,
-  isCastle: boolean,
-  isCheck: boolean,
-  isCheckmate: boolean,
-  promotion?: PieceType,
-  comment?: string,
-): string {
-  const side = color === 'w' ? 'White' : 'Black';
-  let base: string;
-
-  if (isCastle) {
-    base = to.startsWith('g') ? `${side} castles kingside` : `${side} castles queenside`;
-  } else {
-    const pieceWord = PIECE_NAMES[piece];
-    const action = isCapture ? 'takes' : 'to';
-    base = `${side} plays ${pieceWord} ${action} ${to}`;
-    if (promotion) {
-      base += `, promotes to ${PIECE_NAMES[promotion]}`;
-    }
-  }
-
-  if (isCheckmate) {
-    base += ', checkmate!';
-  } else if (isCheck) {
-    base += ', check!';
-  } else {
-    base += '.';
-  }
-
-  if (comment && comment.length <= 90) {
-    return `${base} ${comment}`;
-  }
-  return base;
-}
-
 /**
  * Checks whether a user string looks like a Chess.com or Lichess URL rather than raw PGN.
  */
@@ -328,7 +280,7 @@ export function isChessPlatformUrl(input: string): boolean {
 }
 
 /**
- * Parses raw PGN text into deterministic board states, evals, clocks, openings, arrows, and narration.
+ * Parses raw PGN text into deterministic board states, evals, clocks, openings, and arrows.
  */
 export function parsePgnGame(rawPgn: string): ParsedGame {
   const cleaned = rawPgn.trim();
@@ -458,18 +410,6 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
       excitingMovePlies.push(ply);
     }
 
-    const narrationText = buildNarrationSentence(
-      executed.color as PieceColor,
-      executed.piece as PieceType,
-      executed.to,
-      isCapture,
-      isCastle,
-      isCheck,
-      isCheckmate,
-      executed.promotion as PieceType | undefined,
-      parsedDirectives.cleanComment,
-    );
-
     moves.push({
       ply,
       moveNumber: Math.floor(i / 2) + 1,
@@ -504,7 +444,6 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
       badge,
       arrows: parsedDirectives.arrows,
       squareMarks: parsedDirectives.squareMarks,
-      narrationText,
     });
 
     prevEvalCp = evalAfterCp;
@@ -562,6 +501,7 @@ export function applyMoveOverrides(
       badge: ov.badge === null ? undefined : ov.badge ?? m.badge,
       comment: ov.comment !== undefined ? ov.comment : m.comment,
       arrows: ov.arrows !== undefined ? ov.arrows : m.arrows,
+      squareMarks: ov.squareMarks !== undefined ? ov.squareMarks : m.squareMarks,
     };
   });
 
