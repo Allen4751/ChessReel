@@ -1,6 +1,6 @@
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { ParsedGame, ReelSettings } from '../chess/types';
-import { renderAudioTrackWav } from '../audio/sounds';
+import { ensureSoundPackLoaded, renderAudioTrackWav } from '../audio/sounds';
 import { buildTimeline, getFrameStateAtTime } from '../render/animator';
 import { getCanvasResolution, loadWatermarkLogo, renderFrame } from '../render/board';
 import { loadPieceImages } from '../render/pieces';
@@ -82,7 +82,8 @@ export async function exportGameToMp4(
   const fps = 30;
   const timeline = buildTimeline(game, settings);
   const { width, height } = getCanvasResolution(settings.aspectRatio);
-  const totalFrames = Math.max(1, Math.ceil((timeline.totalDurationMs / 1000) * fps));
+  const totalFrames = Math.max(1, Math.round((timeline.totalDurationMs / 1000) * fps));
+  const exactVideoDurationMs = (totalFrames / fps) * 1000;
 
   onProgress({
     stage: 'loading',
@@ -136,17 +137,21 @@ export async function exportGameToMp4(
       }
     }
 
-    // 2. Write synthesized board sound + background music track if either is enabled
+    // 2. Write synthesized / sampled board sound + background music track if either is enabled
     const hasAudioTrack =
       (settings.soundEnabled && settings.sfxVolume > 0) ||
       (settings.musicTrack !== 'none' && settings.musicVolume > 0);
 
     if (hasAudioTrack) {
+      if (settings.soundEnabled && settings.sfxVolume > 0) {
+        await ensureSoundPackLoaded(settings.soundPack);
+      }
       const wavBytes = renderAudioTrackWav(
         timeline.soundCues,
-        timeline.totalDurationMs,
+        exactVideoDurationMs,
         {
           soundEnabled: settings.soundEnabled,
+          soundPack: settings.soundPack,
           sfxVolume: settings.sfxVolume,
           musicTrack: settings.musicTrack,
           musicVolume: settings.musicVolume,
@@ -185,10 +190,14 @@ export async function exportGameToMp4(
       ? [
           '-framerate',
           String(fps),
+          '-start_number',
+          '0',
           '-i',
           'frame_%05d.jpg',
           '-i',
           'audio.wav',
+          '-r',
+          String(fps),
           '-c:v',
           'libx264',
           '-pix_fmt',
@@ -209,8 +218,12 @@ export async function exportGameToMp4(
       : [
           '-framerate',
           String(fps),
+          '-start_number',
+          '0',
           '-i',
           'frame_%05d.jpg',
+          '-r',
+          String(fps),
           '-c:v',
           'libx264',
           '-pix_fmt',

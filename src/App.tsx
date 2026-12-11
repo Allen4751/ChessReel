@@ -13,11 +13,14 @@ import {
   type PresetGame,
 } from './lib/chess/parser';
 import type {
+  AspectRatio,
   MoveOverride,
   ParsedGame,
+  PlaybackSpeed,
   ReelSettings,
   SavedReelProject,
 } from './lib/chess/types';
+import { buildTimeline } from './lib/render/animator';
 import {
   buildShareUrl,
   deleteProjectFromStorage,
@@ -27,6 +30,19 @@ import {
 } from './lib/storage/projects';
 import { exportGameToMp4, type ExportProgress } from './lib/video/encoder';
 
+const SPEED_STORAGE_KEY = 'chessreel_speed_v1';
+const VALID_SPEEDS: PlaybackSpeed[] = [0.25, 0.5, 0.75, 1, 1.5, 2];
+
+function loadSavedSpeed(): PlaybackSpeed {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const raw = Number(window.localStorage.getItem(SPEED_STORAGE_KEY));
+    return VALID_SPEEDS.includes(raw as PlaybackSpeed) ? (raw as PlaybackSpeed) : 1;
+  } catch {
+    return 1;
+  }
+}
+
 function makeDefaultSettings(game: ParsedGame): ReelSettings {
   return {
     theme: 'brown',
@@ -34,11 +50,12 @@ function makeDefaultSettings(game: ParsedGame): ReelSettings {
     backgroundStyle: 'gradient',
     customBgColor: '#1C1917',
     aspectRatio: '9:16',
-    speed: 1,
+    speed: loadSavedSpeed(),
     orientation: 'white',
     showIntroCard: true,
     showOutroCard: true,
     soundEnabled: true,
+    soundPack: 'chesscom-audio',
     sfxVolume: 0.85,
     musicTrack: 'none',
     musicVolume: 0.35,
@@ -82,6 +99,11 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
+  const [exportedMeta, setExportedMeta] = useState<{
+    speed: PlaybackSpeed;
+    durationSec: number;
+    aspectRatio: AspectRatio;
+  } | null>(null);
 
   const [savedProjects, setSavedProjects] = useState<SavedReelProject[]>(() =>
     loadSavedProjects(),
@@ -93,6 +115,11 @@ export default function App() {
   const effectiveGame = useMemo(
     () => applyMoveOverrides(baseGame, moveOverrides),
     [baseGame, moveOverrides],
+  );
+
+  const estimatedDurationSec = useMemo(
+    () => buildTimeline(effectiveGame, settings).totalDurationMs / 1000,
+    [effectiveGame, settings],
   );
 
   // Restore shared replay link if #reel=... is present on load
@@ -164,6 +191,13 @@ export default function App() {
   };
 
   const handleSettingsPatch = (patch: Partial<ReelSettings>) => {
+    if (patch.speed !== undefined) {
+      try {
+        window.localStorage.setItem(SPEED_STORAGE_KEY, String(patch.speed));
+      } catch {
+        // ignore storage errors
+      }
+    }
     setSettings((prev) => ({ ...prev, ...patch }));
   };
 
@@ -179,6 +213,7 @@ export default function App() {
 
   const handleStartExport = async () => {
     setExportError(null);
+    setExportedMeta(null);
     if (exportedVideoUrl) {
       URL.revokeObjectURL(exportedVideoUrl);
       setExportedVideoUrl(null);
@@ -193,6 +228,12 @@ export default function App() {
       message: 'Initializing video encoder...',
     });
 
+    const exportSnapshot = {
+      speed: settings.speed,
+      durationSec: estimatedDurationSec,
+      aspectRatio: settings.aspectRatio,
+    };
+
     try {
       const mp4Blob = await exportGameToMp4(
         effectiveGame,
@@ -202,6 +243,7 @@ export default function App() {
       );
       const url = URL.createObjectURL(mp4Blob);
       setExportedVideoUrl(url);
+      setExportedMeta(exportSnapshot);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setExportProgress(null);
@@ -323,6 +365,8 @@ export default function App() {
               totalMoves={effectiveGame.moves.length}
               hasClocksInPgn={effectiveGame.metadata.hasClocks}
               detectedOpening={effectiveGame.metadata.opening}
+              estimatedDurationSec={estimatedDurationSec}
+              exportedMeta={exportedMeta}
               onChange={handleSettingsPatch}
               exportProgress={exportProgress}
               exportError={exportError}

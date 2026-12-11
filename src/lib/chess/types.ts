@@ -10,6 +10,7 @@ export type PlaybackSpeed = 0.25 | 0.5 | 0.75 | 1 | 1.5 | 2;
 export type BoardOrientation = 'white' | 'black';
 
 export type MusicTrackId = 'none' | 'lofi' | 'tension' | 'cinematic' | 'custom';
+export type SoundPackId = 'chesscom-audio' | 'studio-wood';
 export type DramaticHoldLevel = 'off' | 'balanced' | 'dramatic';
 export type ClockPreset = 'pgn' | 'bullet-1' | 'blitz-3' | 'blitz-5' | 'rapid-10';
 export type AnnotationColor = 'green' | 'red' | 'amber' | 'blue';
@@ -121,6 +122,7 @@ export interface ReelSettings {
   showIntroCard: boolean;
   showOutroCard: boolean;
   soundEnabled: boolean;
+  soundPack: SoundPackId;
   sfxVolume: number; // 0..1
   musicTrack: MusicTrackId;
   musicVolume: number; // 0..1

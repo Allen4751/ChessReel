@@ -53,12 +53,12 @@ export interface FrameState {
 }
 
 /**
- * Snappy, crisp chess-piece glide curve: fast release from origin square
- * and precision settling onto the target square (no sluggish dragging).
+ * Decisive, crisp chess-piece glide curve: smooth quick motion across the board
+ * with a clean snap onto the destination square (no slow tail dragging).
  */
 export function easeInOutCubic(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - clamped, 3.6);
+  return 1 - Math.pow(1 - clamped, 2.0);
 }
 
 function formatClockSec(sec: number): string {
@@ -144,19 +144,20 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   const initialClipEvalCp = firstMove ? firstMove.evalBeforeCp : game.initialEvalCp;
 
   const speed = settings.speed || 1;
-  const moveAnimMs = Math.max(115, Math.min(240, Math.round(180 / Math.sqrt(speed))));
-  const normalHoldMs = Math.round(480 / speed);
+  // Crisp physical piece flick (~105ms at 1x, 75ms at 2x, 160ms at 0.25x) so pieces never drag
+  const moveAnimMs = Math.max(75, Math.min(160, Math.round(105 / Math.pow(speed, 0.35))));
+  const normalHoldMs = Math.round(420 / speed);
 
   const dramaticFactor =
     settings.dramaticHold === 'off'
       ? 1.0
       : settings.dramaticHold === 'dramatic'
-        ? 2.6
-        : 1.8;
+        ? 2.35
+        : 1.65;
 
-  const dramaticHoldMs = Math.round((480 * dramaticFactor) / speed);
-  const captionExtraMs = settings.dramaticHold === 'off' ? 0 : Math.round(420 / speed);
-  const finalHoldMs = Math.round((settings.dramaticHold === 'dramatic' ? 1750 : 1300) / speed);
+  const dramaticHoldMs = Math.round((420 * dramaticFactor) / speed);
+  const captionExtraMs = settings.dramaticHold === 'off' ? 0 : Math.round(380 / speed);
+  const finalHoldMs = Math.round((settings.dramaticHold === 'dramatic' ? 1650 : 1200) / speed);
 
   // Determine simulated or PGN clocks
   const simConfig = getPresetTimeControl(settings.clockPreset);
@@ -169,12 +170,12 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   let cursor = 0;
 
   if (settings.showIntroCard) {
-    const introDur = 2100;
+    const introDur = Math.round(1800 / Math.max(0.75, Math.min(1.6, speed)));
     segments.push({ type: 'intro', startMs: cursor, endMs: cursor + introDur });
     cursor += introDur;
   }
 
-  const initialPauseDur = 450;
+  const initialPauseDur = Math.round(360 / Math.max(0.75, Math.min(1.6, speed)));
   segments.push({ type: 'initial-pause', startMs: cursor, endMs: cursor + initialPauseDur });
   cursor += initialPauseDur;
 
@@ -223,7 +224,8 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
       });
     }
 
-    const soundTime = cursor + Math.round(moveAnimMs * 0.88);
+    // Fire sound strictly AFTER the piece completes its landing on the destination square
+    const soundTime = cursor + moveAnimMs + 8;
     const kind: SoundCue['kind'] = move.isCheckmate
       ? 'checkmate'
       : move.isCheck
@@ -239,7 +241,7 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   });
 
   if (settings.showOutroCard) {
-    const outroDur = 2400;
+    const outroDur = Math.round(2000 / Math.max(0.75, Math.min(1.6, speed)));
     segments.push({ type: 'outro', startMs: cursor, endMs: cursor + outroDur });
     cursor += outroDur;
   }

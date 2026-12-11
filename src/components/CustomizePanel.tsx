@@ -22,9 +22,10 @@ import type {
   PieceSetId,
   PlaybackSpeed,
   ReelSettings,
+  SoundPackId,
 } from '../lib/chess/types';
 import { decodeUploadedAudioFile, setCustomMusicData } from '../lib/audio/music';
-import { playSoundCue } from '../lib/audio/sounds';
+import { ensureSoundPackLoaded, playSoundCue } from '../lib/audio/sounds';
 import type { ExportProgress } from '../lib/video/encoder';
 
 interface CustomizePanelProps {
@@ -33,6 +34,12 @@ interface CustomizePanelProps {
   totalMoves: number;
   hasClocksInPgn: boolean;
   detectedOpening?: string;
+  estimatedDurationSec: number;
+  exportedMeta: {
+    speed: PlaybackSpeed;
+    durationSec: number;
+    aspectRatio: AspectRatio;
+  } | null;
   onChange: (patch: Partial<ReelSettings>) => void;
   exportProgress: ExportProgress | null;
   exportError: string | null;
@@ -89,6 +96,8 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   totalMoves,
   hasClocksInPgn,
   detectedOpening,
+  estimatedDurationSec,
+  exportedMeta,
   onChange,
   exportProgress,
   exportError,
@@ -767,6 +776,32 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
 
               {settings.soundEnabled && (
                 <>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg">
+                    {([
+                      { id: 'chesscom-audio', label: 'Chess.com Wood' },
+                      { id: 'studio-wood', label: 'Studio Wood' },
+                    ] as Array<{ id: SoundPackId; label: string }>).map((pack) => (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={async () => {
+                          onChange({ soundPack: pack.id });
+                          if (pack.id === 'chesscom-audio') {
+                            await ensureSoundPackLoaded(pack.id);
+                          }
+                          playSoundCue('move', settings.sfxVolume, pack.id);
+                        }}
+                        className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          settings.soundPack === pack.id
+                            ? 'bg-white text-gray-900 shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
+                        }`}
+                      >
+                        {pack.label}
+                      </button>
+                    ))}
+                  </div>
+
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-gray-500 w-16 shrink-0">
                       SFX Vol
@@ -791,7 +826,12 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                       <button
                         key={kind}
                         type="button"
-                        onClick={() => playSoundCue(kind, settings.sfxVolume)}
+                        onClick={async () => {
+                          if (settings.soundPack === 'chesscom-audio') {
+                            await ensureSoundPackLoaded(settings.soundPack);
+                          }
+                          playSoundCue(kind, settings.sfxVolume, settings.soundPack);
+                        }}
                         className="px-2.5 py-1 text-[11px] font-medium capitalize rounded border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 cursor-pointer"
                       >
                         {kind}
@@ -895,8 +935,9 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
         <div>
           <h2 className="text-base font-bold text-gray-900">4. Export MP4</h2>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Renders 30fps H.264 video directly in your browser
+          <p className="text-xs text-gray-500 mt-0.5 tabular-nums">
+            30fps · {settings.speed}x speed · {estimatedDurationSec.toFixed(1)}s ·{' '}
+            {settings.aspectRatio === '9:16' ? '1080×1920' : '1920×1080'}
           </p>
         </div>
 
@@ -947,16 +988,21 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
         )}
 
         {exportedVideoUrl && !isExporting && (
-          <div className="space-y-3 pt-2 border-t border-gray-100">
+          <div className="space-y-2.5 pt-2 border-t border-gray-100">
             <video
               src={exportedVideoUrl}
               controls
               playsInline
               className="w-full rounded-lg bg-black max-h-64"
             />
+            {exportedMeta && (
+              <p className="text-[11px] text-gray-500 text-center tabular-nums">
+                Rendered at {exportedMeta.speed}x speed · {exportedMeta.durationSec.toFixed(1)}s · 30fps MP4
+              </p>
+            )}
             <a
               href={exportedVideoUrl}
-              download={`chessreel-${settings.whiteDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`}
+              download={`chessreel-${settings.whiteDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${exportedMeta?.speed ?? settings.speed}x.mp4`}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 transition-colors"
             >
               <Download className="w-4 h-4" />

@@ -1,4 +1,6 @@
+import type { MusicTrackId, SoundPackId } from '../chess/types';
 import type { SoundCue } from '../render/animator';
+import { getPreviewMusicLoopBuffer, renderMusicBedSamples } from './music';
 
 let audioCtx: AudioContext | null = null;
 
@@ -18,117 +20,156 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
-/**
- * 2nd-order Audio EQ Cookbook biquad filter for realistic acoustic wood-body resonance.
- */
-function applyBiquadFilter(
-  input: Float32Array,
-  sampleRate: number,
-  type: 'bandpass' | 'lowpass',
-  freq: number,
-  q: number,
-): Float32Array {
-  const w0 = (2 * Math.PI * freq) / sampleRate;
-  const cosW0 = Math.cos(w0);
-  const alpha = Math.sin(w0) / (2 * q);
+const CHESSCOM_SOUND_URLS: Record<SoundCue['kind'], string> = {
+  move: 'https://www.chess.com/bundles/web/sounds/move-self.mp3',
+  capture: 'https://www.chess.com/bundles/web/sounds/capture.mp3',
+  castle: 'https://www.chess.com/bundles/web/sounds/castle.mp3',
+  check: 'https://www.chess.com/bundles/web/sounds/move-check.mp3',
+  checkmate: 'https://www.chess.com/bundles/web/sounds/game-end.mp3',
+};
 
-  let b0 = 0;
-  let b1 = 0;
-  let b2 = 0;
-  const a0 = 1 + alpha;
-  const a1 = -2 * cosW0;
-  const a2 = 1 - alpha;
+// Cached decoded mono 44.1kHz PCM samples (with leading MP3 encoder silence trimmed)
+const chessComSampleCache = new Map<SoundCue['kind'], Float32Array>();
+let chessComLoadPromise: Promise<boolean> | null = null;
 
-  if (type === 'bandpass') {
-    b0 = alpha;
-    b1 = 0;
-    b2 = -alpha;
-  } else {
-    b0 = (1 - cosW0) / 2;
-    b1 = 1 - cosW0;
-    b2 = (1 - cosW0) / 2;
-  }
-
-  const nb0 = b0 / a0;
-  const nb1 = b1 / a0;
-  const nb2 = b2 / a0;
-  const na1 = a1 / a0;
-  const na2 = a2 / a0;
-
-  const out = new Float32Array(input.length);
-  let x1 = 0;
-  let x2 = 0;
-  let y1 = 0;
-  let y2 = 0;
-
-  for (let i = 0; i < input.length; i++) {
-    const x0 = input[i];
-    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
-    out[i] = y0;
-    x2 = x1;
-    x1 = x0;
-    y2 = y1;
-    y1 = y0;
+function resampleMono(input: Float32Array, srcRate: number, dstRate: number): Float32Array {
+  if (srcRate === dstRate) return input;
+  const ratio = srcRate / dstRate;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = input[idx] ?? 0;
+    const b = input[Math.min(input.length - 1, idx + 1)] ?? a;
+    out[i] = a + (b - a) * frac;
   }
   return out;
 }
 
+function trimLeadingSilence(samples: Float32Array, sampleRate: number): Float32Array {
+  const preRoll = Math.floor(0.0015 * sampleRate); // keep 1.5ms clean pre-attack
+  let onset = 0;
+  for (let i = 0; i < samples.length; i++) {
+    if (Math.abs(samples[i]) > 0.014) {
+      onset = Math.max(0, i - preRoll);
+      break;
+    }
+  }
+  return onset > 0 ? samples.slice(onset) : samples;
+}
+
 /**
- * Generates a realistic, dry wood-on-wood chess piece impact ("tock")
- * by driving parallel biquad wood-cavity filters with a short broadband impulse.
+ * Fetches & decodes Chess.com's CORS-open audio pack (with leading MP3 gap trimmed)
+ * into 44.1kHz mono PCM so both live preview and MP4 export match Chess.com identically.
+ * Falls back cleanly to calibrated physical wood synthesis if offline/blocked.
  */
-function createWoodImpact(
+export async function ensureSoundPackLoaded(pack: SoundPackId): Promise<boolean> {
+  if (pack !== 'chesscom-audio') return true;
+  if (chessComSampleCache.size === 5) return true;
+  if (chessComLoadPromise) return chessComLoadPromise;
+
+  chessComLoadPromise = (async () => {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return false;
+
+    const decodeCtx = new Ctx();
+    try {
+      const entries = Object.entries(CHESSCOM_SOUND_URLS) as Array<[SoundCue['kind'], string]>;
+      await Promise.all(
+        entries.map(async ([kind, url]) => {
+          if (chessComSampleCache.has(kind)) return;
+          const resp = await fetch(url, { mode: 'cors' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const buf = await resp.arrayBuffer();
+          const decoded = await decodeCtx.decodeAudioData(buf);
+
+          const mono = new Float32Array(decoded.length);
+          const chCount = decoded.numberOfChannels;
+          for (let ch = 0; ch < chCount; ch++) {
+            const chData = decoded.getChannelData(ch);
+            for (let i = 0; i < decoded.length; i++) {
+              mono[i] += chData[i] / chCount;
+            }
+          }
+
+          const at44k = resampleMono(mono, decoded.sampleRate, 44100);
+          const trimmed = trimLeadingSilence(at44k, 44100);
+          chessComSampleCache.set(kind, trimmed);
+        }),
+      );
+      return chessComSampleCache.size > 0;
+    } catch {
+      return false;
+    } finally {
+      await decodeCtx.close().catch(() => {});
+    }
+  })();
+
+  const ok = await chessComLoadPromise;
+  if (!ok) {
+    chessComLoadPromise = null;
+  }
+  return ok;
+}
+
+/**
+ * Calibrated physical modal hardwood knock (zero white-noise hiss, zero electronic beep):
+ * smooth 0.9ms Staunton base-on-board compression impulse driving tightly damped
+ * wood cavity resonances (465Hz, 690Hz, 925Hz) over a dry ~26ms decay.
+ */
+function createStauntonWoodTap(
   sampleRate: number,
   options: {
     durationSec: number;
-    brightFreq: number;
-    woodFreq: number;
-    thumpFreq: number;
+    modeA: number;
+    modeB: number;
+    modeC: number;
+    decayRate: number;
     gain: number;
-    seed: number;
   },
 ): Float32Array {
   const len = Math.floor(options.durationSec * sampleRate);
-  const exciter = new Float32Array(len);
-
-  let s = options.seed;
-  const nextRand = () => {
-    s = (s * 16807) % 2147483647;
-    return (s / 2147483647) * 2 - 1;
-  };
-
-  // Sharp sub-2.5ms physical contact impulse + micro-friction burst
-  for (let i = 0; i < len; i++) {
-    const t = i / sampleRate;
-    const contactPulse = t < 0.0007 ? 1.0 : t < 0.0018 ? -0.55 : 0;
-    const frictionNoise = nextRand() * Math.exp(-t * 950);
-    exciter[i] = contactPulse * 0.9 + frictionNoise * 0.65;
-  }
-
-  // Filter through 3 real acoustic wood resonances (no sustained sine ringing)
-  const thump = applyBiquadFilter(exciter, sampleRate, 'lowpass', options.thumpFreq, 1.35);
-  const woodBody = applyBiquadFilter(exciter, sampleRate, 'bandpass', options.woodFreq, 2.3);
-  const brightCrack = applyBiquadFilter(exciter, sampleRate, 'bandpass', options.brightFreq, 1.8);
-
   const out = new Float32Array(len);
+
   for (let i = 0; i < len; i++) {
     const t = i / sampleRate;
-    const envThump = Math.exp(-t * 145);
-    const envWood = Math.exp(-t * 210);
-    const envCrack = Math.exp(-t * 420);
 
-    const mixed =
-      thump[i] * 1.65 * envThump +
-      woodBody[i] * 1.45 * envWood +
-      brightCrack[i] * 0.95 * envCrack;
+    // Smooth ~0.9ms physical compression + rebound pulse (no noisy white hiss)
+    const impact =
+      t < 0.0009
+        ? -Math.sin((Math.PI * t) / 0.0009) * 0.42
+        : t < 0.0016
+          ? Math.sin((Math.PI * (t - 0.0009)) / 0.0007) * 0.55
+          : 0;
 
-    out[i] = Math.tanh(mixed * options.gain);
+    // Tightly damped wooden board & weighted piece modes
+    const envA = Math.exp(-t * options.decayRate);
+    const envB = Math.exp(-t * options.decayRate * 1.32);
+    const envC = Math.exp(-t * options.decayRate * 1.75);
+
+    const body =
+      Math.sin(2 * Math.PI * options.modeA * t + 0.15) * 0.46 * envA +
+      Math.sin(2 * Math.PI * options.modeB * t + 0.6) * 0.34 * envB +
+      Math.sin(2 * Math.PI * options.modeC * t + 1.1) * 0.38 * envC;
+
+    const fadeIn = Math.min(1, t / 0.00035);
+    out[i] = Math.tanh((impact + body * fadeIn) * options.gain);
   }
 
   return out;
 }
 
-function addAtOffset(target: Float32Array, src: Float32Array, offsetSec: number, sampleRate: number, scale = 1) {
+function addAtOffset(
+  target: Float32Array,
+  src: Float32Array,
+  offsetSec: number,
+  sampleRate: number,
+  scale = 1,
+) {
   const start = Math.floor(offsetSec * sampleRate);
   for (let i = 0; i < src.length && start + i < target.length; i++) {
     if (start + i >= 0) {
@@ -138,138 +179,144 @@ function addAtOffset(target: Float32Array, src: Float32Array, offsetSec: number,
 }
 
 /**
- * Generates deterministic mono PCM samples (-1..1) modeled closely on real wooden chess board impacts.
+ * Generates deterministic mono PCM samples (-1..1) modeled strictly after real Staunton wooden taps.
  */
-function synthesizeCueSamples(kind: SoundCue['kind'], sampleRate: number): Float32Array {
+function synthesizeStudioWoodCue(kind: SoundCue['kind'], sampleRate: number): Float32Array {
   const durationSec =
-    kind === 'checkmate' ? 0.45 : kind === 'check' ? 0.22 : kind === 'castle' ? 0.19 : 0.085;
+    kind === 'checkmate' ? 0.18 : kind === 'castle' ? 0.14 : kind === 'capture' ? 0.065 : 0.055;
   const len = Math.floor(durationSec * sampleRate);
   const out = new Float32Array(len);
 
   if (kind === 'move') {
-    const tap = createWoodImpact(sampleRate, {
-      durationSec: 0.065,
-      brightFreq: 1950,
-      woodFreq: 760,
-      thumpFreq: 260,
-      gain: 1.05,
-      seed: 1091,
+    const tap = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.045,
+      modeA: 465,
+      modeB: 690,
+      modeC: 925,
+      decayRate: 135,
+      gain: 0.92,
     });
     addAtOffset(out, tap, 0, sampleRate, 1.0);
   } else if (kind === 'capture') {
-    // Piece-on-piece strike followed 13ms later by heavier board placement thump
-    const clack = createWoodImpact(sampleRate, {
-      durationSec: 0.04,
-      brightFreq: 2650,
-      woodFreq: 1180,
-      thumpFreq: 420,
+    const clack = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.036,
+      modeA: 620,
+      modeB: 1180,
+      modeC: 1460,
+      decayRate: 165,
       gain: 0.85,
-      seed: 2029,
     });
-    const thump = createWoodImpact(sampleRate, {
-      durationSec: 0.075,
-      brightFreq: 1750,
-      woodFreq: 680,
-      thumpFreq: 220,
-      gain: 1.25,
-      seed: 3041,
+    const thock = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.05,
+      modeA: 455,
+      modeB: 720,
+      modeC: 940,
+      decayRate: 120,
+      gain: 0.96,
     });
-    addAtOffset(out, clack, 0, sampleRate, 0.9);
-    addAtOffset(out, thump, 0.013, sampleRate, 1.05);
+    addAtOffset(out, clack, 0, sampleRate, 0.88);
+    addAtOffset(out, thock, 0.011, sampleRate, 0.95);
   } else if (kind === 'castle') {
-    const tap1 = createWoodImpact(sampleRate, {
-      durationSec: 0.065,
-      brightFreq: 1900,
-      woodFreq: 740,
-      thumpFreq: 250,
-      gain: 0.98,
-      seed: 4007,
+    const kingTap = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.045,
+      modeA: 430,
+      modeB: 610,
+      modeC: 760,
+      decayRate: 130,
+      gain: 0.88,
     });
-    const tap2 = createWoodImpact(sampleRate, {
-      durationSec: 0.065,
-      brightFreq: 2050,
-      woodFreq: 790,
-      thumpFreq: 270,
-      gain: 1.05,
-      seed: 5011,
+    const rookTap = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.045,
+      modeA: 475,
+      modeB: 690,
+      modeC: 925,
+      decayRate: 135,
+      gain: 0.92,
     });
-    addAtOffset(out, tap1, 0, sampleRate, 0.95);
-    addAtOffset(out, tap2, 0.082, sampleRate, 1.0);
+    addAtOffset(out, kingTap, 0, sampleRate, 0.92);
+    addAtOffset(out, rookTap, 0.074, sampleRate, 1.0);
   } else if (kind === 'check') {
-    const tap = createWoodImpact(sampleRate, {
-      durationSec: 0.065,
-      brightFreq: 2100,
-      woodFreq: 810,
-      thumpFreq: 265,
-      gain: 1.05,
-      seed: 6043,
+    // Crisp, dry high-tension wood knock (zero synthetic tone ring)
+    const checkTap = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.05,
+      modeA: 680,
+      modeB: 960,
+      modeC: 1045,
+      decayRate: 118,
+      gain: 0.95,
     });
-    addAtOffset(out, tap, 0, sampleRate, 1.0);
-
-    // Subtle crisp low-tension double wooden/tone alert behind the tap
-    const alertBuf = new Float32Array(len);
-    for (let i = 0; i < len; i++) {
-      const t = i / sampleRate;
-      const env = Math.min(1, t / 0.004) * Math.exp(-t * 22);
-      alertBuf[i] =
-        (Math.sin(2 * Math.PI * 440 * t) * 0.22 + Math.sin(2 * Math.PI * 587.33 * t) * 0.14) *
-        env;
-    }
-    const warmAlert = applyBiquadFilter(alertBuf, sampleRate, 'lowpass', 1100, 0.9);
-    addAtOffset(out, warmAlert, 0.008, sampleRate, 0.85);
+    addAtOffset(out, checkTap, 0, sampleRate, 1.0);
   } else if (kind === 'checkmate') {
-    const tap = createWoodImpact(sampleRate, {
-      durationSec: 0.075,
-      brightFreq: 1850,
-      woodFreq: 700,
-      thumpFreq: 225,
-      gain: 1.2,
-      seed: 7079,
+    const slam = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.06,
+      modeA: 420,
+      modeB: 680,
+      modeC: 1020,
+      decayRate: 95,
+      gain: 1.05,
     });
-    addAtOffset(out, tap, 0, sampleRate, 1.05);
-
-    const chordBuf = new Float32Array(len);
-    for (let i = 0; i < len; i++) {
-      const t = i / sampleRate;
-      const env = Math.min(1, t / 0.008) * Math.exp(-t * 7.5);
-      chordBuf[i] =
-        (Math.sin(2 * Math.PI * 261.63 * t) * 0.24 +
-          Math.sin(2 * Math.PI * 329.63 * t) * 0.2 +
-          Math.sin(2 * Math.PI * 392.0 * t) * 0.16) *
-        env;
-    }
-    const warmChord = applyBiquadFilter(chordBuf, sampleRate, 'lowpass', 1200, 0.8);
-    addAtOffset(out, warmChord, 0.012, sampleRate, 0.9);
+    const echoTap = createStauntonWoodTap(sampleRate, {
+      durationSec: 0.05,
+      modeA: 520,
+      modeB: 780,
+      modeC: 1040,
+      decayRate: 110,
+      gain: 0.72,
+    });
+    addAtOffset(out, slam, 0, sampleRate, 1.0);
+    addAtOffset(out, echoTap, 0.058, sampleRate, 0.78);
   }
 
   for (let i = 0; i < len; i++) {
     out[i] = Math.tanh(out[i]);
   }
-
   return out;
 }
 
-import type { MusicTrackId } from '../chess/types';
-import { getPreviewMusicLoopBuffer, renderMusicBedSamples } from './music';
+function getCueSamples(
+  kind: SoundCue['kind'],
+  sampleRate: number,
+  pack: SoundPackId,
+): Float32Array {
+  if (pack === 'chesscom-audio') {
+    const cached44k = chessComSampleCache.get(kind);
+    if (cached44k) {
+      return resampleMono(cached44k, 44100, sampleRate);
+    }
+  }
+  return synthesizeStudioWoodCue(kind, sampleRate);
+}
 
-const liveBufferCache = new Map<SoundCue['kind'], AudioBuffer>();
+const liveBufferCache = new Map<string, AudioBuffer>();
 let musicSourceNode: AudioBufferSourceNode | null = null;
 let musicGainNode: GainNode | null = null;
 let activeMusicTrack: MusicTrackId | null = null;
 
 /**
- * Plays a synthesized wooden chess sound effect during live browser preview.
+ * Plays a wooden chess sound effect during live browser preview.
  */
-export function playSoundCue(kind: SoundCue['kind'], volume = 0.85): void {
+export function playSoundCue(
+  kind: SoundCue['kind'],
+  volume = 0.85,
+  pack: SoundPackId = 'chesscom-audio',
+): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  let buffer = liveBufferCache.get(kind);
+  const hasLoadedExternal = pack === 'chesscom-audio' && chessComSampleCache.has(kind);
+  const effectivePack: SoundPackId = hasLoadedExternal ? 'chesscom-audio' : 'studio-wood';
+  const cacheKey = `${effectivePack}_${kind}_${ctx.sampleRate}`;
+
+  if (pack === 'chesscom-audio' && !hasLoadedExternal) {
+    void ensureSoundPackLoaded('chesscom-audio');
+  }
+
+  let buffer = liveBufferCache.get(cacheKey);
   if (!buffer) {
-    const samples = synthesizeCueSamples(kind, ctx.sampleRate);
+    const samples = getCueSamples(kind, ctx.sampleRate, effectivePack);
     buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
     buffer.getChannelData(0).set(samples);
-    liveBufferCache.set(kind, buffer);
+    liveBufferCache.set(cacheKey, buffer);
   }
 
   const src = ctx.createBufferSource();
@@ -354,6 +401,7 @@ export function renderAudioTrackWav(
   totalDurationMs: number,
   options: {
     soundEnabled: boolean;
+    soundPack: SoundPackId;
     sfxVolume: number;
     musicTrack: MusicTrackId;
     musicVolume: number;
@@ -380,7 +428,7 @@ export function renderAudioTrackWav(
     for (const cue of cues) {
       let samples = cueCache.get(cue.kind);
       if (!samples) {
-        samples = synthesizeCueSamples(cue.kind, sampleRate);
+        samples = getCueSamples(cue.kind, sampleRate, options.soundPack);
         cueCache.set(cue.kind, samples);
       }
       const offset = Math.floor((cue.timeMs / 1000) * sampleRate);

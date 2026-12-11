@@ -26,6 +26,7 @@ import type {
   ReelSettings,
 } from '../lib/chess/types';
 import {
+  ensureSoundPackLoaded,
   playSoundCue,
   startPreviewMusic,
   stopPreviewMusic,
@@ -151,6 +152,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   }, [timeline.totalDurationMs]);
 
   useEffect(() => {
+    if (settings.soundEnabled) {
+      void ensureSoundPackLoaded(settings.soundPack);
+    }
+  }, [settings.soundEnabled, settings.soundPack]);
+
+  useEffect(() => {
     return () => stopPreviewMusic();
   }, []);
 
@@ -192,7 +199,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
           const cue = timeline.soundCues[i];
           if (cue.timeMs > prev && cue.timeMs <= next && i !== lastFiredCueIndexRef.current) {
             lastFiredCueIndexRef.current = i;
-            playSoundCue(cue.kind, settings.sfxVolume);
+            playSoundCue(cue.kind, settings.sfxVolume, settings.soundPack);
           }
         }
       }
@@ -209,7 +216,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, settings.soundEnabled, settings.sfxVolume, timeline]);
+  }, [isPlaying, settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline]);
 
   const frameState = useMemo(
     () => getFrameStateAtTime(timeline, currentTimeMs),
@@ -251,7 +258,8 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     (idx: number, playAudio = false) => {
       setIsPlaying(false);
       if (idx < 0) {
-        const startPos = settings.showIntroCard ? 2100 : 0;
+        const initSeg = timeline.segments.find((s) => s.type === 'initial-pause');
+        const startPos = initSeg ? initSeg.startMs : 0;
         currentTimeRef.current = startPos;
         setCurrentTimeMs(startPos);
         lastFiredCueIndexRef.current = -1;
@@ -262,16 +270,16 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         (s) => s.type === 'move' && s.moveIndex === clamped,
       );
       if (seg) {
-        const settledMs = seg.startMs + (seg.animDurationMs ?? 180);
+        const settledMs = seg.startMs + (seg.animDurationMs ?? 110);
         currentTimeRef.current = settledMs;
         setCurrentTimeMs(settledMs);
         lastFiredCueIndexRef.current = clamped;
         if (playAudio && settings.soundEnabled && settings.sfxVolume > 0 && timeline.soundCues[clamped]) {
-          playSoundCue(timeline.soundCues[clamped].kind, settings.sfxVolume);
+          playSoundCue(timeline.soundCues[clamped].kind, settings.sfxVolume, settings.soundPack);
         }
       }
     },
-    [settings.showIntroCard, settings.soundEnabled, settings.sfxVolume, timeline],
+    [settings.showIntroCard, settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline],
   );
 
   const handleStepBack = useCallback(() => {

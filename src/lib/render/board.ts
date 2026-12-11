@@ -754,7 +754,7 @@ export function renderFrame(
         activeMove.toCoord.row === r &&
         activeMove.toCoord.col === c
       ) {
-        alpha = Math.max(0, 1 - animT * 1.45);
+        alpha = Math.max(0, 1 - animT * 2.4);
       }
 
       if (pieces && pieces[cell.key]) {
@@ -790,8 +790,8 @@ export function renderFrame(
     const curCol = fromV.visualCol + (toV.visualCol - fromV.visualCol) * animT;
     const curRow = fromV.visualRow + (toV.visualRow - fromV.visualRow) * animT;
     const arcLift = Math.sin(animT * Math.PI);
-    const liftScale = 1 + arcLift * 0.11;
-    const arcOffsetY = -arcLift * sqSize * 0.09;
+    const liftScale = 1 + arcLift * 0.04;
+    const arcOffsetY = -arcLift * sqSize * 0.03;
 
     const movingKey = `${activeMove.color}${activeMove.piece.toUpperCase()}` as PieceKey;
     const img = pieces?.[movingKey];
@@ -800,9 +800,9 @@ export function renderFrame(
       const cy = boardY + (curRow + 0.5) * sqSize + arcOffsetY;
       const drawSize = sqSize * 0.88 * liftScale;
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-      ctx.shadowBlur = 14 * arcLift;
-      ctx.shadowOffsetY = 10 * arcLift;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+      ctx.shadowBlur = 7 * arcLift;
+      ctx.shadowOffsetY = 4 * arcLift;
       ctx.drawImage(img, cx - drawSize / 2, cy - drawSize / 2, drawSize, drawSize);
       ctx.restore();
     }
