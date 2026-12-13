@@ -67,7 +67,7 @@ jobs:
   publish-apk:
     name: Publish latest APK
     needs: build-apk
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
