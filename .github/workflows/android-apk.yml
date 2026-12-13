@@ -79,14 +79,16 @@ jobs:
           name: ChessReel-APK
 
       - name: Publish direct APK download on Latest Release
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest ChessReel.apk --clobber
+          if gh release view latest --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload latest ChessReel.apk --clobber --repo "$GH_REPO"
           else
             gh release create latest ChessReel.apk \
+              --repo "$GH_REPO" \
+              --target "$GITHUB_SHA" \
               --title "ChessReel Android APK (Latest)" \
               --notes "Tap ChessReel.apk below on your Android phone to download and install. Future web updates sync automatically inside the app." \
               --prerelease
