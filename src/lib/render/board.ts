@@ -139,10 +139,18 @@ const CAPTURE_GLYPHS: Record<PieceType, string> = {
   k: '',
 };
 
-export function getCanvasResolution(aspectRatio: ReelSettings['aspectRatio']): {
+export function getCanvasResolution(
+  aspectRatio: ReelSettings['aspectRatio'],
+  exportQuality: ReelSettings['exportQuality'] = '1080p',
+): {
   width: number;
   height: number;
 } {
+  if (exportQuality === '720p') {
+    return aspectRatio === '9:16'
+      ? { width: 720, height: 1280 }
+      : { width: 1280, height: 720 };
+  }
   return aspectRatio === '9:16'
     ? { width: 1080, height: 1920 }
     : { width: 1920, height: 1080 };
@@ -166,15 +174,13 @@ export function getBoardLayout(
   showEvalBar: boolean,
 ): BoardGeometry {
   const isVertical = height > width;
-  const evalBarGap = showEvalBar ? 16 : 0;
-  const evalBarW = showEvalBar ? (isVertical ? 28 : 30) : 0;
-  const boardSize = isVertical ? (showEvalBar ? 900 : 948) : 876;
+  const evalBarGap = showEvalBar ? (isVertical ? 8 : 16) : 0;
+  const evalBarW = showEvalBar ? (isVertical ? 18 : 30) : 0;
+  const boardSize = isVertical ? (showEvalBar ? 1044 : 1068) : 876;
   const totalUnitW = evalBarW + evalBarGap + boardSize;
   const evalBarX = isVertical ? Math.round((width - totalUnitW) / 2) : 68;
   const boardX = evalBarX + evalBarW + evalBarGap;
-  const boardY = isVertical
-    ? Math.round((height - boardSize) / 2) + 28
-    : Math.round((height - boardSize) / 2);
+  const boardY = Math.round((height - boardSize) / 2);
   const sqSize = boardSize / 8;
 
   return {
@@ -293,6 +299,8 @@ function drawBackground(
     }
     ctx.restore();
   }
+
+  ctx.restore();
 }
 
 function drawEvalBar(
@@ -561,8 +569,8 @@ function wrapTextLines(
  */
 export function renderFrame(
   ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
+  canvasWidth: number,
+  canvasHeight: number,
   game: ParsedGame,
   timeline: Timeline,
   frameState: FrameState,
@@ -570,6 +578,14 @@ export function renderFrame(
   pieces: PieceImageMap | null,
   logoImage?: HTMLImageElement | null,
 ) {
+  const width = canvasHeight > canvasWidth ? 1080 : 1920;
+  const height = canvasHeight > canvasWidth ? 1920 : 1080;
+
+  ctx.save();
+  if (canvasWidth !== width || canvasHeight !== height) {
+    ctx.scale(canvasWidth / width, canvasHeight / height);
+  }
+
   const palette = PALETTES[settings.theme] ?? PALETTES.brown;
   const flipped = settings.orientation === 'black';
 
@@ -586,7 +602,7 @@ export function renderFrame(
     boardY,
     sqSize,
   } = getBoardLayout(width, height, settings.showEvalBar);
-  const evalBarW = settings.showEvalBar ? (isVertical ? 28 : 30) : 0;
+  const evalBarW = settings.showEvalBar ? (isVertical ? 18 : 30) : 0;
 
   // Resolve current board state, material, clocks, and eval
   const activeMove = frameState.activeMove;
@@ -903,8 +919,8 @@ export function renderFrame(
     if (hook) {
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '800 50px "Plus Jakarta Sans", system-ui, sans-serif';
-      const lines = wrapTextLines(ctx, hook, width - 110, 2);
-      const startY = lines.length > 1 ? boardY - 304 : boardY - 270;
+      const lines = wrapTextLines(ctx, hook, width - 64, 2);
+      const startY = lines.length > 1 ? boardY - 254 : boardY - 224;
       lines.forEach((line, idx) => {
         ctx.fillText(line, width / 2, startY + idx * 58);
       });
@@ -913,22 +929,22 @@ export function renderFrame(
     if (openingLabel) {
       ctx.fillStyle = palette.accent;
       ctx.font = '600 28px "DM Sans", system-ui, sans-serif';
-      ctx.fillText(openingLabel, width / 2, boardY - 178);
+      ctx.fillText(openingLabel, width / 2, boardY - 140);
     } else if (game.metadata.event && !hook) {
       ctx.fillStyle = palette.textSecondary;
       ctx.font = '600 28px "DM Sans", system-ui, sans-serif';
-      ctx.fillText(game.metadata.event, width / 2, boardY - 178);
+      ctx.fillText(game.metadata.event, width / 2, boardY - 140);
     }
     ctx.restore();
 
     const barX = evalBarX;
     const barW = totalUnitW;
-    const barH = 104;
+    const barH = 92;
 
     drawPlayerBar(
       ctx,
       barX,
-      boardY - barH - 24,
+      boardY - barH - 14,
       barW,
       barH,
       topName,
@@ -946,7 +962,7 @@ export function renderFrame(
     drawPlayerBar(
       ctx,
       barX,
-      boardY + boardSize + 24,
+      boardY + boardSize + 14,
       barW,
       barH,
       bottomName,
@@ -962,7 +978,7 @@ export function renderFrame(
     );
 
     // Move Callout & Optional Comment
-    const calloutY = boardY + boardSize + barH + 62;
+    const calloutY = boardY + boardSize + barH + 46;
     if (activeMove) {
       const moveLabel = `${activeMove.moveNumber}${activeMove.color === 'w' ? '.' : '...'} ${activeMove.san}${activeMove.badge ? ` ${activeMove.badge}` : ''}`;
       ctx.save();
@@ -1249,4 +1265,6 @@ export function renderFrame(
     }
     ctx.restore();
   }
+
+  ctx.restore();
 }

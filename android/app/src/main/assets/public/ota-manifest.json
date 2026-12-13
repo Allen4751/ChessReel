@@ -1,0 +1,111 @@
+{
+  "version": "bac0862037f8",
+  "builtAt": "2026-12-13T06:00:46.869Z",
+  "files": [
+    {
+      "path": "assets/aistudio/Screenshot_20261213-065129_5d63f8cd.png",
+      "size": 119612,
+      "sha256": "5d63f8cdab27933f5d81a7960eb1b4d6937440b70f2ce636b915c47bdb644732"
+    },
+    {
+      "path": "assets/esm-Ca9LGCJ7.js",
+      "size": 3042,
+      "sha256": "1f1f7b09b5410ee9b2e463eb6c3c4f96b62df7b264c52afec33058246b8a36d1"
+    },
+    {
+      "path": "assets/esm-DnWjBR4N.js",
+      "size": 1744,
+      "sha256": "a28d4dc0c921dc69e2449e3d10e8c663f5141e1b29c1675619532ce097d5502a"
+    },
+    {
+      "path": "assets/index-eOx-5p5j.js",
+      "size": 685922,
+      "sha256": "10fdc1c686d90980e5245077738d6a08a14e9e5deef930729de64cb2a6aa908d"
+    },
+    {
+      "path": "assets/index-vmH3Ft2a.css",
+      "size": 37055,
+      "sha256": "daa8663f79a7a8ec2f85b9df863c32082cebb91453020a87bc51c08820c6b2dd"
+    },
+    {
+      "path": "assets/web-B44KMrV6.js",
+      "size": 123,
+      "sha256": "6d45f62f8ebb1f552488b86f621ef72346efcf719c59746f07a8d03e70953767"
+    },
+    {
+      "path": "assets/web-BKrmZBOT.js",
+      "size": 1153,
+      "sha256": "986d585d22596f83e8076d764b5de5c67cea28ee4846d4f74870566910ec0d6e"
+    },
+    {
+      "path": "assets/web-BnfGsdqB.js",
+      "size": 365,
+      "sha256": "245ecdb38af394ff9df0b84da9c19c53a0008b28ec0ce03fb9851ed07aac2b27"
+    },
+    {
+      "path": "assets/web-BsAdH5Rv.js",
+      "size": 1104,
+      "sha256": "f49ae52fa629247ff4906fc04b68c36d1be0dccd308774c0c781a458a7451e4a"
+    },
+    {
+      "path": "assets/web-CwLo1SQX.js",
+      "size": 8438,
+      "sha256": "f97ad695c8f352075a974adb3273fb695363b41f1fe7bbbd89440865d588b199"
+    },
+    {
+      "path": "assets/web-RJv1H1bo.js",
+      "size": 894,
+      "sha256": "c73d8197fab77cbede133fe666d41cf2343a20d9f28a18de07fb40142d66625b"
+    },
+    {
+      "path": "assets/worker-BzJKLsK6.js",
+      "size": 2585,
+      "sha256": "4425a15112c45bd0b450680159f8685b54ba1a7242e9ae7b0322dbe7e144780a"
+    },
+    {
+      "path": "ffmpeg/ffmpeg-core.js",
+      "size": 111804,
+      "sha256": "67a48f11645f85439f3fde4f2119042c16b374b910206b7a7a24f342e28dcae3"
+    },
+    {
+      "path": "ffmpeg/ffmpeg-core.wasm",
+      "size": 32232419,
+      "sha256": "9f57947a5bd530d8f00c5b3f2cb2a3492faa7e5d823315342d6a8656d0a6b7b7"
+    },
+    {
+      "path": "index.html",
+      "size": 1557,
+      "sha256": "bfa0387338b46cf818b9589f760fb9b7ff87ae5d31464ad4972fb066d09a479b"
+    },
+    {
+      "path": "sounds/capture.mp3",
+      "size": 5744,
+      "sha256": "731283ae19ac476ed466055dc8c7f2c47e58c012a6416de12d9afca2c2349e8b"
+    },
+    {
+      "path": "sounds/castle.mp3",
+      "size": 4448,
+      "sha256": "3efa10e12adcf3fddd5a595632e280768419e5d13b128d8c7851f91cd7339911"
+    },
+    {
+      "path": "sounds/game-end.mp3",
+      "size": 4880,
+      "sha256": "a070b80a38e87d5086b682fbbc7aae49162efcac00d13274fed1379cdc70b5b6"
+    },
+    {
+      "path": "sounds/move-check.mp3",
+      "size": 5312,
+      "sha256": "60c1ebb5ad6fe75eb1564d8c82d802d2859b8c91889fb1a76249de14adea9d94"
+    },
+    {
+      "path": "sounds/move-self.mp3",
+      "size": 3152,
+      "sha256": "1a0b00d54d5901d60a6e328a579ec001a32c9f07eae1ebc3faa7c5d199f87f6f"
+    },
+    {
+      "path": "sw.js",
+      "size": 2596,
+      "sha256": "90eb4c246a503f33af9be89aa6e0b15501ebf68b44fe3bc1625034b2293b001f"
+    }
+  ]
+}

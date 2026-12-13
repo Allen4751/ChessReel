@@ -1,0 +1,341 @@
+import React, { useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Film,
+  FolderOpen,
+  Palette,
+  Sliders,
+  Upload,
+} from 'lucide-react';
+import type {
+  AspectRatio,
+  ExportQuality,
+  MoveOverride,
+  ParsedGame,
+  PlaybackSpeed,
+  ReelSettings,
+} from '../lib/chess/types';
+import { triggerHapticImpact } from '../lib/native/bridge';
+import type { ExportProgress } from '../lib/video/encoder';
+import { CustomizePanel } from './CustomizePanel';
+import { GameImporter } from './GameImporter';
+import { ReelPreview } from './ReelPreview';
+
+export type MobileDrawerTab = 'import' | 'look' | 'audio' | 'export';
+type SheetSize = 'collapsed' | 'half' | 'expanded';
+
+interface MobileStudioShellProps {
+  pgnText: string;
+  effectiveGame: ParsedGame;
+  settings: ReelSettings;
+  parseError: string | null;
+  isOnline: boolean;
+  savedCount: number;
+  cachedVideosCount: number;
+  estimatedDurationSec: number;
+  readyUpdate?: { version: string; onApply: () => void } | null;
+  exportedMeta: {
+    speed: PlaybackSpeed;
+    durationSec: number;
+    aspectRatio: AspectRatio;
+    quality: ExportQuality;
+  } | null;
+  exportProgress: ExportProgress | null;
+  exportError: string | null;
+  exportedVideoUrl: string | null;
+  isExporting: boolean;
+  shareStatusMessage: string | null;
+  justSaved: boolean;
+  justCopiedLink: boolean;
+  onLoadPgn: (pgn: string, orientationHint?: 'white' | 'black') => void;
+  onSettingsPatch: (patch: Partial<ReelSettings>) => void;
+  onUpdateMoveOverride: (ply: number, patch: MoveOverride) => void;
+  onStartExport: () => void;
+  onCancelExport: () => void;
+  onShareExportedVideo: () => Promise<void>;
+  onSaveExportedCopy: () => Promise<void>;
+  onSaveProject: () => void;
+  onCopyShareLink: () => void;
+  onOpenLibrary: () => void;
+}
+
+export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
+  pgnText,
+  effectiveGame,
+  settings,
+  parseError,
+  isOnline,
+  savedCount,
+  cachedVideosCount,
+  estimatedDurationSec,
+  readyUpdate = null,
+  exportedMeta,
+  exportProgress,
+  exportError,
+  exportedVideoUrl,
+  isExporting,
+  shareStatusMessage,
+  justSaved,
+  justCopiedLink,
+  onLoadPgn,
+  onSettingsPatch,
+  onUpdateMoveOverride,
+  onStartExport,
+  onCancelExport,
+  onShareExportedVideo,
+  onSaveExportedCopy,
+  onSaveProject,
+  onCopyShareLink,
+  onOpenLibrary,
+}) => {
+  const [activeTab, setActiveTab] = useState<MobileDrawerTab>('look');
+  // Start collapsed on portrait phones so the video preview renders at full phone width immediately
+  const [sheetSize, setSheetSize] = useState<SheetSize>('collapsed');
+  const dragStartYRef = useRef<number | null>(null);
+
+  const totalSavedItems = savedCount + cachedVideosCount;
+
+  const tabs: Array<{
+    id: MobileDrawerTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'import', label: 'Import', icon: Upload },
+    { id: 'look', label: 'Look', icon: Palette },
+    { id: 'audio', label: 'Pace & SFX', icon: Sliders },
+    { id: 'export', label: 'Export', icon: Film },
+  ];
+
+  const handleSelectTab = (tab: MobileDrawerTab) => {
+    void triggerHapticImpact('light');
+    if (activeTab === tab && sheetSize !== 'collapsed') {
+      setSheetSize('collapsed');
+      return;
+    }
+    setActiveTab(tab);
+    if (sheetSize === 'collapsed') {
+      setSheetSize('half');
+    }
+  };
+
+  const handleHandleTouchStart = (e: React.TouchEvent<HTMLButtonElement>) => {
+    dragStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleHandleTouchEnd = (e: React.TouchEvent<HTMLButtonElement>) => {
+    const startY = dragStartYRef.current;
+    dragStartYRef.current = null;
+    if (startY === null) return;
+    const endY = e.changedTouches[0]?.clientY ?? startY;
+    const deltaY = endY - startY;
+    if (deltaY < -28) {
+      setSheetSize((cur) => (cur === 'collapsed' ? 'half' : 'expanded'));
+    } else if (deltaY > 28) {
+      setSheetSize((cur) => (cur === 'expanded' ? 'half' : 'collapsed'));
+    }
+  };
+
+  const cycleSheetSize = () => {
+    setSheetSize((cur) =>
+      cur === 'collapsed' ? 'half' : cur === 'half' ? 'expanded' : 'collapsed',
+    );
+  };
+
+  // Video-first allocation: collapsed gives ~88% height to stage; half keeps ~62% height for video
+  const previewContainerClass =
+    sheetSize === 'collapsed'
+      ? 'flex-1 min-h-0'
+      : sheetSize === 'expanded'
+        ? 'h-[32dvh] min-h-[180px] max-h-[250px] shrink-0'
+        : 'flex-1 min-h-[250px]';
+
+  const drawerContainerClass =
+    sheetSize === 'collapsed'
+      ? 'flex-none'
+      : sheetSize === 'expanded'
+        ? 'flex-1 min-h-0'
+        : 'h-[32dvh] min-h-[185px] max-h-[265px] shrink-0';
+
+  return (
+    <div className="lg:hidden h-[100dvh] flex flex-col bg-white overflow-hidden select-none">
+      {/* Compact Safe-Area Top Header */}
+      <header className="pt-safe bg-white border-b border-gray-200 shrink-0 z-30">
+        <div className="h-10 landscape:h-9 px-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base font-extrabold tracking-tight text-gray-900 whitespace-nowrap">
+              ChessReel
+            </span>
+            {!isOnline && (
+              <span className="text-xs font-medium text-amber-700 whitespace-nowrap">
+                · Offline
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {readyUpdate && (
+              <button
+                type="button"
+                onClick={readyUpdate.onApply}
+                className="min-h-[30px] px-2.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Update Ready · Reload
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenLibrary}
+              className="min-h-[36px] px-2 inline-flex items-center gap-1.5 text-xs font-semibold text-gray-800 hover:text-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="w-4 h-4 text-emerald-700" />
+              Library{totalSavedItems > 0 ? ` (${totalSavedItems})` : ''}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Responsive Workspace Body: Stacked on Portrait Phones, 2-Column Side-by-Side on Tablets / Landscape */}
+      <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 landscape:grid landscape:grid-cols-12 overflow-hidden">
+        {/* Pinned Video Preview Stage */}
+        <div
+          className={`${previewContainerClass} md:col-span-6 md:h-full md:max-h-none md:min-h-0 md:flex-none landscape:col-span-6 landscape:h-full landscape:max-h-none landscape:min-h-0 landscape:flex-none min-w-0 overflow-hidden`}
+        >
+          <ReelPreview
+            game={effectiveGame}
+            settings={settings}
+            variant="mobile-pinned"
+            sheetExpanded={sheetSize !== 'collapsed'}
+            onToggleOrientation={() =>
+              onSettingsPatch({
+                orientation: settings.orientation === 'white' ? 'black' : 'white',
+              })
+            }
+            onToggleSound={() =>
+              onSettingsPatch({ soundEnabled: !settings.soundEnabled })
+            }
+            onUpdateMoveOverride={onUpdateMoveOverride}
+          />
+        </div>
+
+        {/* Slide-Up / Side Bottom Drawer */}
+        <section
+          aria-label="Reel Editor Drawer"
+          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-white rounded-t-2xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-gray-200 shadow-2xl overflow-hidden`}
+        >
+          {/* Portrait Grab / Size Toggle Handle */}
+          <button
+            type="button"
+            onClick={cycleSheetSize}
+            onTouchStart={handleHandleTouchStart}
+            onTouchEnd={handleHandleTouchEnd}
+            aria-label="Toggle preview and drawer height"
+            className="md:hidden landscape:hidden w-full py-1.5 px-4 flex items-center justify-between border-b border-gray-100 bg-white shrink-0 cursor-pointer"
+          >
+            <span className="text-[11px] font-semibold text-gray-600 capitalize">
+              {sheetSize === 'collapsed'
+                ? 'Customize Reel'
+                : activeTab === 'audio'
+                  ? 'Pace & SFX'
+                  : activeTab}
+            </span>
+            <span className="w-10 h-1 rounded-full bg-gray-300" />
+            <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-0.5">
+              {sheetSize === 'collapsed' ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Edit Controls
+                </>
+              ) : sheetSize === 'half' ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Expand
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  Full Preview
+                </>
+              )}
+            </span>
+          </button>
+
+          {/* Scrollable Active Drawer Content (always visible on tablet/landscape split) */}
+          <div
+            className={`${
+              sheetSize === 'collapsed' ? 'hidden md:block landscape:block' : ''
+            } flex-1 overflow-y-auto px-4 py-3 select-text`}
+          >
+            {activeTab === 'import' ? (
+              <GameImporter
+                pgnText={pgnText}
+                onLoadPgn={onLoadPgn}
+                error={parseError}
+                isOnline={isOnline}
+                compact
+                onGameLoaded={() => setActiveTab('look')}
+              />
+            ) : (
+              <CustomizePanel
+                settings={settings}
+                excitingCount={effectiveGame.excitingMovePlies.length}
+                totalMoves={effectiveGame.moves.length}
+                hasClocksInPgn={effectiveGame.metadata.hasClocks}
+                detectedOpening={effectiveGame.metadata.opening}
+                estimatedDurationSec={estimatedDurationSec}
+                exportedMeta={exportedMeta}
+                onChange={onSettingsPatch}
+                exportProgress={exportProgress}
+                exportError={exportError}
+                exportedVideoUrl={exportedVideoUrl}
+                isExporting={isExporting}
+                onStartExport={onStartExport}
+                onCancelExport={onCancelExport}
+                onShareExportedVideo={onShareExportedVideo}
+                onSaveExportedCopy={onSaveExportedCopy}
+                shareStatusMessage={shareStatusMessage}
+                onSaveProject={onSaveProject}
+                onCopyShareLink={onCopyShareLink}
+                onOpenLibrary={onOpenLibrary}
+                cachedVideosCount={cachedVideosCount}
+                justSaved={justSaved}
+                justCopiedLink={justCopiedLink}
+                mobileSection={activeTab}
+              />
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Fixed Thumb-Zone Bottom Tab Navigation Rail */}
+      <nav
+        aria-label="Mobile Studio Navigation"
+        className="bg-white/95 backdrop-blur-md border-t border-gray-200 pb-safe shrink-0 z-30"
+      >
+        <div className="grid grid-cols-4 h-13 landscape:h-10">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id && sheetSize !== 'collapsed';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSelectTab(tab.id)}
+                className={`min-h-[40px] flex flex-col landscape:flex-row items-center justify-center gap-0.5 landscape:gap-1.5 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-emerald-700 font-semibold'
+                    : 'text-gray-500 hover:text-gray-800'
+                }`}
+              >
+                <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                <span className="text-[11px] leading-none whitespace-nowrap">
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+};

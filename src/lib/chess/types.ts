@@ -6,6 +6,7 @@ export type BoardTheme = 'classic' | 'brown' | 'blue' | 'dark' | 'walnut';
 export type PieceSetId = 'cburnett' | 'neo' | 'alpha' | 'merida';
 export type BackgroundStyle = 'gradient' | 'wood' | 'felt' | 'solid';
 export type AspectRatio = '9:16' | '16:9';
+export type ExportQuality = '720p' | '1080p';
 export type PlaybackSpeed = 0.25 | 0.5 | 0.75 | 1 | 1.5 | 2;
 export type BoardOrientation = 'white' | 'black';
 
@@ -117,6 +118,7 @@ export interface ReelSettings {
   backgroundStyle: BackgroundStyle;
   customBgColor: string;
   aspectRatio: AspectRatio;
+  exportQuality: ExportQuality;
   speed: PlaybackSpeed;
   orientation: BoardOrientation;
   showIntroCard: boolean;
@@ -159,4 +161,17 @@ export interface SavedReelProject {
   moveOverrides?: Record<number, MoveOverride>;
   savedAt: string;
   moveCount: number;
+}
+
+export interface CachedVideoEntry {
+  id: string;
+  title: string;
+  filename: string;
+  blob: Blob;
+  aspectRatio: AspectRatio;
+  quality: ExportQuality;
+  speed: PlaybackSpeed;
+  durationSec: number;
+  byteSize: number;
+  createdAt: string;
 }

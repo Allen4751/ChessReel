@@ -5,6 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  List,
+  Maximize2,
+  Minimize2,
   Pause,
   Pencil,
   Play,
@@ -18,7 +21,6 @@ import {
 } from 'lucide-react';
 import type {
   AnnotationColor,
-  BoardArrow,
   MoveBadge,
   MoveOverride,
   ParsedGame,
@@ -32,6 +34,7 @@ import {
   stopPreviewMusic,
   updatePreviewMusicVolume,
 } from '../lib/audio/sounds';
+import { triggerHapticImpact } from '../lib/native/bridge';
 import { buildTimeline, getFrameStateAtTime } from '../lib/render/animator';
 import {
   getBoardLayout,
@@ -47,6 +50,8 @@ interface ReelPreviewProps {
   onToggleOrientation: () => void;
   onToggleSound: () => void;
   onUpdateMoveOverride: (ply: number, patch: MoveOverride) => void;
+  variant?: 'desktop' | 'mobile-pinned';
+  sheetExpanded?: boolean;
 }
 
 const BADGE_OPTIONS: Array<{ value: MoveBadge | null; label: string }> = [
@@ -79,8 +84,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   onToggleOrientation,
   onToggleSound,
   onUpdateMoveOverride,
+  variant = 'desktop',
+  sheetExpanded = false,
 }) => {
+  const isMobilePinned = variant === 'mobile-pinned';
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const moveListRef = useRef<HTMLDivElement | null>(null);
   const [pieces, setPieces] = useState<PieceImageMap | null>(null);
   const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
@@ -89,25 +98,38 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   const currentTimeRef = useRef(0);
   currentTimeRef.current = currentTimeMs;
   const lastFiredCueIndexRef = useRef<number>(-1);
+  const lastScrubMoveIdxRef = useRef<number>(-1);
+  const [stageFitSize, setStageFitSize] = useState<{ w: number; h: number } | null>(null);
 
   // Preview creator helpers
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [drawMode, setDrawMode] = useState(false);
   const [justCopiedFen, setJustCopiedFen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showMobileMoves, setShowMobileMoves] = useState(false);
 
   // Quick arrow / square annotation state
   const [arrowFrom, setArrowFrom] = useState('e2');
   const [arrowTo, setArrowTo] = useState('e4');
   const [arrowColor, setArrowColor] = useState<AnnotationColor>('green');
 
-  // Pointer drag state for drawing arrows directly on the board
+  // Pointer drag state for drawing arrows OR touch swipe scrubbing on mobile
   const [dragOriginSquare, setDragOriginSquare] = useState<string | null>(null);
   const [dragHoverSquare, setDragHoverSquare] = useState<string | null>(null);
   const isDrawingPointerRef = useRef(false);
+  const touchGestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startTimeMs: number;
+    moved: boolean;
+    pointerId: number;
+  } | null>(null);
+  const lastTapRef = useRef<{ at: number; normX: number }>({ at: 0, normX: 0.5 });
+  const singleTapTimerRef = useRef<number | null>(null);
 
   const timeline = useMemo(() => buildTimeline(game, settings), [game, settings]);
   const resolution = useMemo(
-    () => getCanvasResolution(settings.aspectRatio),
+    () => getCanvasResolution(settings.aspectRatio, '1080p'),
     [settings.aspectRatio],
   );
   const boardLayout = useMemo(
@@ -144,6 +166,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     setCurrentTimeMs(0);
     currentTimeRef.current = 0;
     lastFiredCueIndexRef.current = -1;
+    lastScrubMoveIdxRef.current = -1;
   }, [game.pgn]);
 
   // Clamp playhead if timeline duration shrinks
@@ -158,7 +181,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   }, [settings.soundEnabled, settings.soundPack]);
 
   useEffect(() => {
-    return () => stopPreviewMusic();
+    return () => {
+      stopPreviewMusic();
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+    };
   }, []);
 
   // Sync live background music while playing
@@ -223,6 +251,71 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     [timeline, currentTimeMs],
   );
 
+  // Board-first ResizeObserver: keeps 9:16 video 100% wide on mobile without side gaps while never clipping squares
+  useEffect(() => {
+    if (!isMobilePinned && !isFullscreen) {
+      setStageFitSize(null);
+      return;
+    }
+    const el = stageBoxRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const availW = Math.max(100, Math.floor(rect.width));
+      const availH = Math.max(100, Math.floor(rect.height));
+
+      if (settings.aspectRatio === '9:16') {
+        const fullHeightAtWidth = Math.round(availW * (resolution.height / resolution.width));
+        const coreHeightAtWidth = Math.round(availW * (1292 / 1080));
+
+        if (availH >= coreHeightAtWidth) {
+          setStageFitSize((prev) =>
+            prev && prev.w === availW && prev.h === fullHeightAtWidth
+              ? prev
+              : { w: availW, h: fullHeightAtWidth },
+          );
+          return;
+        }
+
+        // Short landscape / tall-drawer fallback: fit core board + player bars cleanly inside availH
+        const scale = Math.min(availW / resolution.width, availH / 1292);
+        const w = Math.max(100, Math.floor(resolution.width * scale));
+        const h = Math.max(100, Math.floor(resolution.height * scale));
+        setStageFitSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+        return;
+      }
+
+      const scale = Math.min(availW / resolution.width, availH / resolution.height);
+      const w = Math.max(100, Math.floor(resolution.width * scale));
+      const h = Math.max(100, Math.floor(resolution.height * scale));
+      setStageFitSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [isMobilePinned, isFullscreen, settings.aspectRatio, resolution.width, resolution.height, sheetExpanded]);
+
+  // Haptic pulse when scrubbing across moves manually
+  useEffect(() => {
+    if (isPlaying) {
+      lastScrubMoveIdxRef.current = frameState.activeMoveIndex;
+      return;
+    }
+    if (frameState.activeMoveIndex !== lastScrubMoveIdxRef.current) {
+      lastScrubMoveIdxRef.current = frameState.activeMoveIndex;
+      if (isMobilePinned && frameState.activeMoveIndex >= 0) {
+        void triggerHapticImpact('light');
+      }
+    }
+  }, [frameState.activeMoveIndex, isPlaying, isMobilePinned]);
+
   // Draw deterministic frame onto Canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -279,10 +372,11 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         }
       }
     },
-    [settings.showIntroCard, settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline],
+    [settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline],
   );
 
   const handleStepBack = useCallback(() => {
+    void triggerHapticImpact('light');
     if (frameState.activeMoveIndex <= 0) {
       jumpToMoveIndex(-1);
     } else {
@@ -291,12 +385,14 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   }, [frameState.activeMoveIndex, jumpToMoveIndex]);
 
   const handleStepForward = useCallback(() => {
+    void triggerHapticImpact('light');
     if (frameState.activeMoveIndex < timeline.activeMoves.length - 1) {
       jumpToMoveIndex(frameState.activeMoveIndex + 1, true);
     }
   }, [frameState.activeMoveIndex, timeline.activeMoves.length, jumpToMoveIndex]);
 
   const togglePlay = useCallback(() => {
+    void triggerHapticImpact('light');
     if (currentTimeRef.current >= timeline.totalDurationMs - 20) {
       currentTimeRef.current = 0;
       setCurrentTimeMs(0);
@@ -344,6 +440,9 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         onToggleSound();
+      } else if (e.key === 'Escape' && isFullscreen) {
+        e.preventDefault();
+        setIsFullscreen(false);
       }
     };
 
@@ -357,6 +456,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     timeline.activeMoves.length,
     onToggleOrientation,
     onToggleSound,
+    isFullscreen,
   ]);
 
   const moveRows = useMemo(() => {
@@ -449,65 +549,634 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!activeMove || frameState.phase !== 'board') return;
     const isRightClick = e.button === 2;
-    if (!drawMode && !isRightClick) return;
+    if ((drawMode || isRightClick) && activeMove && frameState.phase === 'board') {
+      const sq = pointerToSquare(e.clientX, e.clientY);
+      if (!sq) return;
+      e.preventDefault();
+      isDrawingPointerRef.current = true;
+      setDragOriginSquare(sq);
+      setDragHoverSquare(sq);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
 
-    const sq = pointerToSquare(e.clientX, e.clientY);
-    if (!sq) return;
-
-    e.preventDefault();
-    isDrawingPointerRef.current = true;
-    setDragOriginSquare(sq);
-    setDragHoverSquare(sq);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // Touch / pointer gesture tracking for tap play/pause, double-tap ±1, & swipe scrub
+    if (e.button === 0) {
+      touchGestureRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startTimeMs: currentTimeRef.current,
+        moved: false,
+        pointerId: e.pointerId,
+      };
+    }
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawingPointerRef.current) return;
-    const sq = pointerToSquare(e.clientX, e.clientY);
-    if (sq && sq !== dragHoverSquare) {
-      setDragHoverSquare(sq);
+    if (isDrawingPointerRef.current) {
+      const sq = pointerToSquare(e.clientX, e.clientY);
+      if (sq && sq !== dragHoverSquare) {
+        setDragHoverSquare(sq);
+      }
+      return;
+    }
+
+    const gesture = touchGestureRef.current;
+    if (!gesture) return;
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    if (!gesture.moved && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
+      gesture.moved = true;
+      setIsPlaying(false);
+    }
+    if (gesture.moved) {
+      const canvasRect = canvasRef.current?.getBoundingClientRect();
+      const swipeSpan = Math.max(180, canvasRect?.width ?? 260);
+      const deltaMs = (dx / swipeSpan) * Math.min(timeline.totalDurationMs, 14000);
+      const clamped = Math.max(
+        0,
+        Math.min(timeline.totalDurationMs, gesture.startTimeMs + deltaMs),
+      );
+      currentTimeRef.current = clamped;
+      lastFiredCueIndexRef.current = -1;
+      setCurrentTimeMs(clamped);
     }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawingPointerRef.current) return;
-    isDrawingPointerRef.current = false;
-    const endSq = pointerToSquare(e.clientX, e.clientY) ?? dragHoverSquare;
-    const startSq = dragOriginSquare;
-    setDragOriginSquare(null);
-    setDragHoverSquare(null);
+    if (isDrawingPointerRef.current) {
+      isDrawingPointerRef.current = false;
+      const endSq = pointerToSquare(e.clientX, e.clientY) ?? dragHoverSquare;
+      const startSq = dragOriginSquare;
+      setDragOriginSquare(null);
+      setDragHoverSquare(null);
 
-    if (!activeMove || !startSq || !endSq) return;
+      if (!activeMove || !startSq || !endSq) return;
 
-    if (startSq === endSq) {
-      // Toggle square highlight mark
-      const exists = activeMove.squareMarks.some(
-        (m) => m.square === startSq && m.color === arrowColor,
-      );
-      const filtered = activeMove.squareMarks.filter((m) => m.square !== startSq);
-      onUpdateMoveOverride(activeMove.ply, {
-        squareMarks: exists ? filtered : [...filtered, { square: startSq, color: arrowColor }],
-      });
+      if (startSq === endSq) {
+        const exists = activeMove.squareMarks.some(
+          (m) => m.square === startSq && m.color === arrowColor,
+        );
+        const filtered = activeMove.squareMarks.filter((m) => m.square !== startSq);
+        onUpdateMoveOverride(activeMove.ply, {
+          squareMarks: exists ? filtered : [...filtered, { square: startSq, color: arrowColor }],
+        });
+      } else {
+        const exists = activeMove.arrows.some(
+          (a) => a.from === startSq && a.to === endSq && a.color === arrowColor,
+        );
+        const filtered = activeMove.arrows.filter(
+          (a) => !(a.from === startSq && a.to === endSq),
+        );
+        onUpdateMoveOverride(activeMove.ply, {
+          arrows: exists
+            ? filtered
+            : [...filtered, { from: startSq, to: endSq, color: arrowColor }],
+        });
+      }
+      return;
+    }
+
+    const gesture = touchGestureRef.current;
+    touchGestureRef.current = null;
+    if (!gesture || gesture.moved) return;
+
+    // Single tap vs double-tap left/right step
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const normX = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    const now = Date.now();
+    if (now - lastTapRef.current.at < 260) {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = { at: 0, normX };
+      if (normX < 0.36) {
+        handleStepBack();
+      } else if (normX > 0.64) {
+        handleStepForward();
+      } else {
+        togglePlay();
+      }
     } else {
-      // Toggle arrow between startSq and endSq
-      const exists = activeMove.arrows.some(
-        (a) => a.from === startSq && a.to === endSq && a.color === arrowColor,
-      );
-      const filtered = activeMove.arrows.filter(
-        (a) => !(a.from === startSq && a.to === endSq),
-      );
-      onUpdateMoveOverride(activeMove.ply, {
-        arrows: exists
-          ? filtered
-          : [...filtered, { from: startSq, to: endSq, color: arrowColor }],
-      });
+      lastTapRef.current = { at: now, normX };
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+      singleTapTimerRef.current = window.setTimeout(() => {
+        singleTapTimerRef.current = null;
+        togglePlay();
+      }, 210);
     }
   };
 
   const dragStartPct = dragOriginSquare ? squareToPercentCenter(dragOriginSquare) : null;
   const dragEndPct = dragHoverSquare ? squareToPercentCenter(dragHoverSquare) : null;
+
+  const renderMoveNotationAndEditor = () => (
+    <div className="flex flex-col gap-3">
+      <div className={`border border-gray-200 rounded-xl bg-gray-50 flex flex-col ${isMobilePinned ? 'h-[240px]' : 'h-[340px]'}`}>
+        <div className="px-4 py-2.5 border-b border-gray-200 bg-white rounded-t-xl flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-gray-900">Move Notation</h3>
+          <span className="text-xs font-mono tabular-nums text-gray-500">
+            {game.excitingMovePlies.length} key moments
+          </span>
+        </div>
+
+        <div
+          ref={moveListRef}
+          className="flex-1 overflow-y-auto px-2 py-2 divide-y divide-gray-100"
+        >
+          {moveRows.map((row) => (
+            <div
+              key={`${row.moveNumber}-${row.white?.idx ?? 'b'}-${row.black?.idx ?? 'w'}`}
+              className="grid grid-cols-[42px_1fr_1fr] items-center gap-1 py-1 text-xs font-mono tabular-nums"
+            >
+              <span className="text-gray-400 pl-2 select-none">
+                {row.moveNumber}.
+              </span>
+
+              {row.white ? (
+                <button
+                  type="button"
+                  data-move-idx={row.white.idx}
+                  onClick={() => jumpToMoveIndex(row.white!.idx, true)}
+                  className={`min-h-[36px] px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                    frameState.activeMoveIndex === row.white.idx
+                      ? 'bg-emerald-700 text-white font-semibold'
+                      : row.white.move.isExciting
+                        ? 'bg-amber-50 text-gray-900 hover:bg-amber-100'
+                        : 'text-gray-800 hover:bg-gray-200/70'
+                  }`}
+                >
+                  <span>{row.white.move.san}</span>
+                  <span className="text-[10px] font-sans font-semibold opacity-80">
+                    {row.white.move.badge || (row.white.move.isCheckmate ? '#' : '')}
+                  </span>
+                </button>
+              ) : (
+                <span className="px-2 py-1.5 text-gray-300">...</span>
+              )}
+
+              {row.black ? (
+                <button
+                  type="button"
+                  data-move-idx={row.black.idx}
+                  onClick={() => jumpToMoveIndex(row.black!.idx, true)}
+                  className={`min-h-[36px] px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                    frameState.activeMoveIndex === row.black.idx
+                      ? 'bg-emerald-700 text-white font-semibold'
+                      : row.black.move.isExciting
+                        ? 'bg-amber-50 text-gray-900 hover:bg-amber-100'
+                        : 'text-gray-800 hover:bg-gray-200/70'
+                  }`}
+                >
+                  <span>{row.black.move.san}</span>
+                  <span className="text-[10px] font-sans font-semibold opacity-80">
+                    {row.black.move.badge || (row.black.move.isCheckmate ? '#' : '')}
+                  </span>
+                </button>
+              ) : (
+                <span />
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="px-4 py-2 border-t border-gray-200 bg-white rounded-b-xl text-xs text-gray-500 flex items-center justify-between gap-2">
+          <span className="truncate">
+            Result: {settings.resultDisplay} · {game.metadata.date || 'Undated'}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyFen}
+            className="inline-flex items-center gap-1 min-h-[32px] text-[11px] font-semibold text-gray-700 hover:text-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {justCopiedFen ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-700" />
+                Copied FEN
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                Copy FEN
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Inline Move Badge, Arrow, Square Highlight & Caption Editor */}
+      <div className="border border-gray-200 rounded-xl bg-gray-50 p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-bold text-gray-900 truncate">
+            {activeMove
+              ? `Annotate ${activeMove.moveNumber}${activeMove.color === 'w' ? '.' : '...'} ${activeMove.san}`
+              : 'Select a move to annotate'}
+          </span>
+          {activeMove &&
+            (activeMove.arrows.length > 0 || activeMove.squareMarks.length > 0) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateMoveOverride(activeMove.ply, {
+                    arrows: [],
+                    squareMarks: [],
+                  })
+                }
+                className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:text-red-700 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear ({activeMove.arrows.length + activeMove.squareMarks.length})
+              </button>
+            )}
+        </div>
+
+        {activeMove ? (
+          <>
+            <div className="flex flex-wrap gap-1">
+              {BADGE_OPTIONS.map((opt) => {
+                const isSelected = (activeMove.badge ?? null) === opt.value;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() =>
+                      onUpdateMoveOverride(activeMove.ply, { badge: opt.value })
+                    }
+                    className={`min-h-[36px] px-2.5 py-1 text-xs font-mono font-semibold rounded border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <input
+              type="text"
+              value={activeMove.comment ?? ''}
+              onChange={(e) =>
+                onUpdateMoveOverride(activeMove.ply, { comment: e.target.value })
+              }
+              placeholder="Optional move caption shown on video..."
+              maxLength={90}
+              className="w-full min-h-[38px] rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:border-emerald-700 focus:outline-none"
+            />
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 mr-1">
+                {ANNOTATION_SWATCHES.map((sw) => (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    onClick={() => setArrowColor(sw.id)}
+                    aria-label={`${sw.label} annotation color`}
+                    title={`${sw.label} arrows & marks`}
+                    className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
+                      arrowColor === sw.id
+                        ? 'border-gray-900 scale-110'
+                        : 'border-white shadow-xs opacity-75 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: sw.dot }}
+                  />
+                ))}
+              </div>
+
+              <input
+                type="text"
+                value={arrowFrom}
+                onChange={(e) => setArrowFrom(e.target.value)}
+                maxLength={2}
+                placeholder="f3"
+                aria-label="Arrow from square"
+                className="w-11 min-h-[34px] rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
+              />
+              <span className="text-xs text-gray-400">→</span>
+              <input
+                type="text"
+                value={arrowTo}
+                onChange={(e) => setArrowTo(e.target.value)}
+                maxLength={2}
+                placeholder="h7"
+                aria-label="Arrow to square"
+                className="w-11 min-h-[34px] rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
+              />
+              <button
+                type="button"
+                onClick={handleAddArrow}
+                className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-md bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 cursor-pointer ml-auto whitespace-nowrap"
+              >
+                <Plus className="w-3 h-3" />
+                Arrow
+              </button>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-gray-500">
+            Select or play a move above to add badges, captions, or draw arrows directly on the board.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  const useFluidFit = isMobilePinned || isFullscreen;
+
+  const canvasViewport = (
+    <div
+      style={useFluidFit && stageFitSize ? { width: stageFitSize.w, height: stageFitSize.h } : undefined}
+      className={`relative inline-flex items-center justify-center shrink-0 ${
+        useFluidFit
+          ? ''
+          : settings.aspectRatio === '9:16'
+            ? 'w-full max-w-[440px] max-h-[min(78vh,680px)] overflow-hidden rounded-xl shadow-md'
+            : 'w-full'
+      }`}
+    >
+      <div className={useFluidFit ? 'relative w-full h-full' : 'relative w-full shrink-0'}>
+        <canvas
+          ref={canvasRef}
+          width={resolution.width}
+          height={resolution.height}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerCancel={handleCanvasPointerUp}
+          className={`touch-none select-none ${
+            useFluidFit
+              ? 'w-full h-full block'
+              : settings.aspectRatio === '9:16'
+                ? 'w-full h-auto block'
+                : 'w-full h-auto max-h-[min(74vh,580px)] object-contain rounded-xl shadow-md'
+          } ${drawMode && activeMove ? 'cursor-crosshair' : 'cursor-pointer'}`}
+        />
+
+        {/* Live SVG Preview of Dragged Arrow */}
+        {dragStartPct && dragEndPct && dragOriginSquare !== dragHoverSquare && (
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-0 w-full h-full"
+          >
+            <line
+              x1={dragStartPct.x}
+              y1={dragStartPct.y}
+              x2={dragEndPct.x}
+              y2={dragEndPct.y}
+              stroke={ANNOTATION_SWATCHES.find((s) => s.id === arrowColor)?.dot ?? '#22C55E'}
+              strokeWidth="1.6"
+              strokeOpacity="0.85"
+              strokeLinecap="round"
+            />
+          </svg>
+        )}
+
+        {/* Preview-only TikTok / Reels / Shorts Safe Zone Guides */}
+        {showSafeZones && (
+          <div className="pointer-events-none absolute inset-0 rounded-lg overflow-hidden">
+            {settings.aspectRatio === '9:16' ? (
+              <>
+                <div className="absolute inset-x-0 top-0 h-[10%] bg-amber-500/15 border-b border-dashed border-amber-400/80 flex items-end justify-center pb-1">
+                  <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
+                    Platform Top UI
+                  </span>
+                </div>
+                <div className="absolute right-0 bottom-[21%] w-[16%] h-[42%] bg-amber-500/15 border-l border-t border-b border-dashed border-amber-400/80 flex items-center justify-center">
+                  <span className="text-[9px] font-semibold text-amber-200 -rotate-90 whitespace-nowrap">
+                    Like / Share Rail
+                  </span>
+                </div>
+                <div className="absolute inset-x-0 bottom-0 h-[19%] bg-amber-500/15 border-t border-dashed border-amber-400/80 flex items-start justify-center pt-1.5">
+                  <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
+                    Caption &amp; Sound Bar Zone
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="absolute inset-[6%] border border-dashed border-amber-400/80 rounded flex items-start justify-end p-1.5">
+                <span className="text-[10px] font-semibold text-amber-200 bg-black/50 px-1.5 py-0.5 rounded">
+                  16:9 Action Safe Margin
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  if (isMobilePinned || isFullscreen) {
+    return (
+      <div
+        className={
+          isFullscreen
+            ? 'fixed inset-0 z-50 bg-white text-gray-900 px-0 pt-safe pb-safe flex flex-col'
+            : 'h-full min-h-0 bg-white text-gray-900 px-0 pt-1 pb-1 flex flex-col'
+        }
+      >
+        {/* Compact Top Stage Info + Quick Buttons */}
+        <div className="flex items-center justify-between gap-2 px-2.5 pb-1 shrink-0">
+          <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-gray-500 truncate">
+            <span className="font-semibold text-gray-900 truncate">
+              {settings.whiteDisplayName} vs {settings.blackDisplayName}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-gray-500 shrink-0">
+              {settings.speed}x
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDrawMode((v) => !v)}
+              aria-label="Draw arrows on board"
+              className={`min-h-[30px] px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors border ${
+                drawMode
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              <Pencil className="w-3 h-3" />
+              {drawMode ? 'Draw' : 'Arrows'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSafeZones((v) => !v)}
+              aria-label="Toggle platform safe zones"
+              className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors border ${
+                showSafeZones
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMobileMoves((v) => !v)}
+              aria-label="Toggle move list and annotations"
+              className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors border ${
+                showMobileMoves
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFullscreen((v) => !v)}
+              aria-label={isFullscreen ? 'Exit fullscreen preview' : 'Expand preview'}
+              className="min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg bg-gray-50 text-gray-700 border border-gray-200 hover:bg-gray-100 cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Edge-to-Edge Full-Width Stage Box (no side margins) */}
+        <div
+          ref={stageBoxRef}
+          className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden"
+        >
+          {canvasViewport}
+        </div>
+
+        {/* Compact Scrubber + Transport Controls */}
+        <div className="pt-1 px-2.5 space-y-0.5 shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-mono tabular-nums text-gray-500 w-10">
+              {formatTime(currentTimeMs)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={timeline.totalDurationMs}
+              step={16}
+              value={currentTimeMs}
+              onChange={(e) => {
+                setIsPlaying(false);
+                const val = Number(e.target.value);
+                currentTimeRef.current = val;
+                lastFiredCueIndexRef.current = -1;
+                setCurrentTimeMs(val);
+              }}
+              aria-label="Scrub video timeline"
+              className="flex-1 h-6 accent-emerald-700 cursor-pointer"
+            />
+            <span className="text-[11px] font-mono tabular-nums text-gray-500 w-10 text-right">
+              {formatTime(timeline.totalDurationMs)}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleOrientation}
+                aria-label="Flip board"
+                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-700 active:bg-gray-100 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleSound}
+                aria-label={settings.soundEnabled ? 'Mute sound' : 'Unmute sound'}
+                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-700 active:bg-gray-100 cursor-pointer"
+              >
+                {settings.soundEnabled ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-gray-400" />
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleStepBack}
+                aria-label="Previous move"
+                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-800 active:bg-gray-100 cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                className="min-w-[78px] sm:min-w-[92px] min-h-[38px] sm:min-h-[42px] px-3 sm:px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer"
+              >
+                {isPlaying ? (
+                  <>
+                    <Pause className="w-4 h-4" />
+                    Pause
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4" />
+                    Play
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleStepForward}
+                aria-label="Next move"
+                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-800 active:bg-gray-100 cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-[11px] font-mono tabular-nums text-gray-600 text-right min-w-0 flex-1 max-w-[76px] truncate">
+              {activeMove
+                ? `${activeMove.moveNumber}${activeMove.color === 'w' ? '.' : '..'}${activeMove.san}`
+                : frameState.phase === 'intro'
+                  ? 'Intro'
+                  : frameState.phase === 'outro'
+                    ? 'Outro'
+                    : 'Start'}
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile Move Notation & Annotation Quick Drawer Overlay */}
+        {showMobileMoves && (
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end">
+            <div className="bg-white text-gray-900 w-full rounded-t-3xl p-4 max-h-[82vh] overflow-y-auto pb-safe space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-bold text-gray-900">
+                  Moves &amp; Annotations
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileMoves(false)}
+                  className="min-h-[40px] px-3 rounded-lg bg-gray-100 text-xs font-semibold text-gray-800 cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+              {renderMoveNotationAndEditor()}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-5">
@@ -573,88 +1242,24 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               <VolumeX className="w-4 h-4 text-gray-400" />
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(true)}
+            aria-label="Open fullscreen preview"
+            title="Fullscreen preview"
+            className="p-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer shrink-0"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-        {/* Canvas Video Viewport */}
+        {/* Canvas Video Viewport (clean chess frame only, no black backdrop) */}
         <div className="md:col-span-7 flex flex-col items-center">
-          <div className="w-full rounded-xl bg-gray-950 p-3 flex items-center justify-center">
-            <div
-              className={`relative inline-flex items-center justify-center ${
-                settings.aspectRatio === '9:16' ? 'max-h-[540px]' : 'w-full'
-              }`}
-            >
-              <canvas
-                ref={canvasRef}
-                width={resolution.width}
-                height={resolution.height}
-                onContextMenu={(e) => e.preventDefault()}
-                onPointerDown={handleCanvasPointerDown}
-                onPointerMove={handleCanvasPointerMove}
-                onPointerUp={handleCanvasPointerUp}
-                onPointerCancel={handleCanvasPointerUp}
-                className={`rounded-lg shadow-md max-w-full h-auto touch-none ${
-                  settings.aspectRatio === '9:16' ? 'max-h-[540px] w-auto' : 'w-full'
-                } ${drawMode && activeMove ? 'cursor-crosshair' : 'cursor-default'}`}
-              />
-
-              {/* Live SVG Preview of Dragged Arrow */}
-              {dragStartPct && dragEndPct && dragOriginSquare !== dragHoverSquare && (
-                <svg
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  className="pointer-events-none absolute inset-0 w-full h-full"
-                >
-                  <line
-                    x1={dragStartPct.x}
-                    y1={dragStartPct.y}
-                    x2={dragEndPct.x}
-                    y2={dragEndPct.y}
-                    stroke={
-                      ANNOTATION_SWATCHES.find((s) => s.id === arrowColor)?.dot ?? '#22C55E'
-                    }
-                    strokeWidth="1.6"
-                    strokeOpacity="0.85"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              )}
-
-              {/* Preview-only TikTok / Reels / Shorts Safe Zone Guides */}
-              {showSafeZones && (
-                <div className="pointer-events-none absolute inset-0 rounded-lg overflow-hidden">
-                  {settings.aspectRatio === '9:16' ? (
-                    <>
-                      {/* Top mobile status / search area */}
-                      <div className="absolute inset-x-0 top-0 h-[10%] bg-amber-500/15 border-b border-dashed border-amber-400/80 flex items-end justify-center pb-1">
-                        <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
-                          Platform Top UI
-                        </span>
-                      </div>
-                      {/* Right-hand engagement rail */}
-                      <div className="absolute right-0 bottom-[21%] w-[16%] h-[42%] bg-amber-500/15 border-l border-t border-b border-dashed border-amber-400/80 flex items-center justify-center">
-                        <span className="text-[9px] font-semibold text-amber-200 -rotate-90 whitespace-nowrap">
-                          Like / Share Rail
-                        </span>
-                      </div>
-                      {/* Bottom caption & audio track area */}
-                      <div className="absolute inset-x-0 bottom-0 h-[19%] bg-amber-500/15 border-t border-dashed border-amber-400/80 flex items-start justify-center pt-1.5">
-                        <span className="text-[10px] font-semibold text-amber-200 tracking-wide">
-                          Caption &amp; Sound Bar Zone
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="absolute inset-[6%] border border-dashed border-amber-400/80 rounded flex items-start justify-end p-1.5">
-                      <span className="text-[10px] font-semibold text-amber-200 bg-black/50 px-1.5 py-0.5 rounded">
-                        16:9 Action Safe Margin
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+          <div className="w-full flex items-center justify-center">
+            {canvasViewport}
           </div>
 
           {/* Scrub Timeline Slider */}
@@ -759,215 +1364,8 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         </div>
 
         {/* Move Notation + Selected Move Annotation Editor */}
-        <div className="md:col-span-5 flex flex-col gap-3">
-          <div className="border border-gray-200 rounded-xl bg-gray-50 flex flex-col h-[340px]">
-            <div className="px-4 py-3 border-b border-gray-200 bg-white rounded-t-xl flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-gray-900">Move Notation</h3>
-              <span className="text-xs font-mono tabular-nums text-gray-500">
-                {game.excitingMovePlies.length} key moments
-              </span>
-            </div>
-
-            <div
-              ref={moveListRef}
-              className="flex-1 overflow-y-auto px-2 py-2 divide-y divide-gray-100"
-            >
-              {moveRows.map((row) => (
-                <div
-                  key={`${row.moveNumber}-${row.white?.idx ?? 'b'}-${row.black?.idx ?? 'w'}`}
-                  className="grid grid-cols-[42px_1fr_1fr] items-center gap-1 py-1 text-xs font-mono tabular-nums"
-                >
-                  <span className="text-gray-400 pl-2 select-none">
-                    {row.moveNumber}.
-                  </span>
-
-                  {row.white ? (
-                    <button
-                      type="button"
-                      data-move-idx={row.white.idx}
-                      onClick={() => jumpToMoveIndex(row.white!.idx, true)}
-                      className={`px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-1 transition-colors cursor-pointer ${
-                        frameState.activeMoveIndex === row.white.idx
-                          ? 'bg-emerald-700 text-white font-semibold'
-                          : row.white.move.isExciting
-                            ? 'bg-amber-50 text-gray-900 hover:bg-amber-100'
-                            : 'text-gray-800 hover:bg-gray-200/70'
-                      }`}
-                    >
-                      <span>{row.white.move.san}</span>
-                      <span className="text-[10px] font-sans font-semibold opacity-80">
-                        {row.white.move.badge || (row.white.move.isCheckmate ? '#' : '')}
-                      </span>
-                    </button>
-                  ) : (
-                    <span className="px-2 py-1.5 text-gray-300">...</span>
-                  )}
-
-                  {row.black ? (
-                    <button
-                      type="button"
-                      data-move-idx={row.black.idx}
-                      onClick={() => jumpToMoveIndex(row.black!.idx, true)}
-                      className={`px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-1 transition-colors cursor-pointer ${
-                        frameState.activeMoveIndex === row.black.idx
-                          ? 'bg-emerald-700 text-white font-semibold'
-                          : row.black.move.isExciting
-                            ? 'bg-amber-50 text-gray-900 hover:bg-amber-100'
-                            : 'text-gray-800 hover:bg-gray-200/70'
-                      }`}
-                    >
-                      <span>{row.black.move.san}</span>
-                      <span className="text-[10px] font-sans font-semibold opacity-80">
-                        {row.black.move.badge || (row.black.move.isCheckmate ? '#' : '')}
-                      </span>
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="px-4 py-2 border-t border-gray-200 bg-white rounded-b-xl text-xs text-gray-500 flex items-center justify-between gap-2">
-              <span className="truncate">
-                Result: {settings.resultDisplay} · {game.metadata.date || 'Undated'}
-              </span>
-              <button
-                type="button"
-                onClick={handleCopyFen}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 hover:text-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {justCopiedFen ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-700" />
-                    Copied FEN
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" />
-                    Copy FEN
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Inline Move Badge, Arrow, Square Highlight & Caption Editor */}
-          <div className="border border-gray-200 rounded-xl bg-gray-50 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-gray-900 truncate">
-                {activeMove
-                  ? `Annotate ${activeMove.moveNumber}${activeMove.color === 'w' ? '.' : '...'} ${activeMove.san}`
-                  : 'Select a move to annotate'}
-              </span>
-              {activeMove &&
-                (activeMove.arrows.length > 0 || activeMove.squareMarks.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateMoveOverride(activeMove.ply, {
-                        arrows: [],
-                        squareMarks: [],
-                      })
-                    }
-                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:text-red-700 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Clear ({activeMove.arrows.length + activeMove.squareMarks.length})
-                  </button>
-                )}
-            </div>
-
-            {activeMove ? (
-              <>
-                <div className="flex flex-wrap gap-1">
-                  {BADGE_OPTIONS.map((opt) => {
-                    const isSelected = (activeMove.badge ?? null) === opt.value;
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() =>
-                          onUpdateMoveOverride(activeMove.ply, { badge: opt.value })
-                        }
-                        className={`px-2.5 py-1 text-xs font-mono font-semibold rounded border transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <input
-                  type="text"
-                  value={activeMove.comment ?? ''}
-                  onChange={(e) =>
-                    onUpdateMoveOverride(activeMove.ply, { comment: e.target.value })
-                  }
-                  placeholder="Optional move caption shown on video..."
-                  maxLength={90}
-                  className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:border-emerald-700 focus:outline-none"
-                />
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {/* Color Swatches */}
-                  <div className="flex items-center gap-1 mr-1">
-                    {ANNOTATION_SWATCHES.map((sw) => (
-                      <button
-                        key={sw.id}
-                        type="button"
-                        onClick={() => setArrowColor(sw.id)}
-                        aria-label={`${sw.label} annotation color`}
-                        title={`${sw.label} arrows & marks`}
-                        className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
-                          arrowColor === sw.id
-                            ? 'border-gray-900 scale-110'
-                            : 'border-white shadow-xs opacity-75 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: sw.dot }}
-                      />
-                    ))}
-                  </div>
-
-                  <input
-                    type="text"
-                    value={arrowFrom}
-                    onChange={(e) => setArrowFrom(e.target.value)}
-                    maxLength={2}
-                    placeholder="f3"
-                    aria-label="Arrow from square"
-                    className="w-11 rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
-                  />
-                  <span className="text-xs text-gray-400">→</span>
-                  <input
-                    type="text"
-                    value={arrowTo}
-                    onChange={(e) => setArrowTo(e.target.value)}
-                    maxLength={2}
-                    placeholder="h7"
-                    aria-label="Arrow to square"
-                    className="w-11 rounded-md border border-gray-300 bg-white px-1.5 py-1 text-xs font-mono text-center uppercase"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddArrow}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 cursor-pointer ml-auto whitespace-nowrap"
-                  >
-                    <Plus className="w-3 h-3" />
-                    Arrow
-                  </button>
-                </div>
-              </>
-            ) : (
-              <p className="text-xs text-gray-500">
-                Select or play a move above to add badges, captions, or draw arrows directly on the board.
-              </p>
-            )}
-          </div>
+        <div className="md:col-span-5">
+          {renderMoveNotationAndEditor()}
         </div>
       </div>
     </div>

@@ -1,17 +1,34 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+function walkDirFiles(dir: string, baseDir: string): string[] {
+  const results: string[] = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkDirFiles(full, baseDir));
+    } else if (entry.isFile()) {
+      const rel = path.relative(baseDir, full).split(path.sep).join('/');
+      if (rel !== 'ota-manifest.json') {
+        results.push(rel);
+      }
+    }
+  }
+  return results;
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets & ffmpeg core into dist/, then emits ota-manifest.json
+      // so deployed builds automatically trigger mobile OTA updates when online.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -29,6 +46,34 @@ export default defineConfig(() => {
           const distFfmpeg = path.resolve(distDir, 'ffmpeg');
           if (fs.existsSync(distDir) && fs.existsSync(ffmpegCoreDir)) {
             fs.cpSync(ffmpegCoreDir, distFfmpeg, {recursive: true, force: true});
+          }
+
+          if (fs.existsSync(distDir)) {
+            const relFiles = walkDirFiles(distDir, distDir).sort();
+            const fileEntries = relFiles.map((relPath) => {
+              const buf = fs.readFileSync(path.join(distDir, relPath));
+              const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+              return {
+                path: relPath,
+                size: buf.length,
+                sha256,
+              };
+            });
+
+            const bundleHasher = crypto.createHash('sha256');
+            for (const entry of fileEntries) {
+              bundleHasher.update(`${entry.path}:${entry.size}:${entry.sha256}\n`);
+            }
+            const manifest = {
+              version: bundleHasher.digest('hex').slice(0, 12),
+              builtAt: new Date().toISOString(),
+              files: fileEntries,
+            };
+            fs.writeFileSync(
+              path.join(distDir, 'ota-manifest.json'),
+              JSON.stringify(manifest, null, 2),
+              'utf8',
+            );
           }
         },
       },

@@ -20,7 +20,15 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
-const CHESSCOM_SOUND_URLS: Record<SoundCue['kind'], string> = {
+const LOCAL_CHESSCOM_SOUND_URLS: Record<SoundCue['kind'], string> = {
+  move: '/sounds/move-self.mp3',
+  capture: '/sounds/capture.mp3',
+  castle: '/sounds/castle.mp3',
+  check: '/sounds/move-check.mp3',
+  checkmate: '/sounds/game-end.mp3',
+};
+
+const REMOTE_CHESSCOM_SOUND_URLS: Record<SoundCue['kind'], string> = {
   move: 'https://www.chess.com/bundles/web/sounds/move-self.mp3',
   capture: 'https://www.chess.com/bundles/web/sounds/capture.mp3',
   castle: 'https://www.chess.com/bundles/web/sounds/castle.mp3',
@@ -61,9 +69,9 @@ function trimLeadingSilence(samples: Float32Array, sampleRate: number): Float32A
 }
 
 /**
- * Fetches & decodes Chess.com's CORS-open audio pack (with leading MP3 gap trimmed)
- * into 44.1kHz mono PCM so both live preview and MP4 export match Chess.com identically.
- * Falls back cleanly to calibrated physical wood synthesis if offline/blocked.
+ * Decodes the Chess.com wooden sound pack from bundled local `/sounds/*.mp3` assets
+ * (working completely offline in Capacitor iOS/Android and browsers), falling back to CDN
+ * or physical wood synthesis if unavailable.
  */
 export async function ensureSoundPackLoaded(pack: SoundPackId): Promise<boolean> {
   if (pack !== 'chesscom-audio') return true;
@@ -78,15 +86,28 @@ export async function ensureSoundPackLoaded(pack: SoundPackId): Promise<boolean>
 
     const decodeCtx = new Ctx();
     try {
-      const entries = Object.entries(CHESSCOM_SOUND_URLS) as Array<[SoundCue['kind'], string]>;
+      const kinds = Object.keys(LOCAL_CHESSCOM_SOUND_URLS) as Array<SoundCue['kind']>;
       await Promise.all(
-        entries.map(async ([kind, url]) => {
+        kinds.map(async (kind) => {
           if (chessComSampleCache.has(kind)) return;
-          const resp = await fetch(url, { mode: 'cors' });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const buf = await resp.arrayBuffer();
-          const decoded = await decodeCtx.decodeAudioData(buf);
+          let buf: ArrayBuffer | null = null;
 
+          try {
+            const localResp = await fetch(LOCAL_CHESSCOM_SOUND_URLS[kind]);
+            if (localResp.ok) {
+              buf = await localResp.arrayBuffer();
+            }
+          } catch {
+            // Try remote CDN fallback
+          }
+
+          if (!buf) {
+            const remoteResp = await fetch(REMOTE_CHESSCOM_SOUND_URLS[kind], { mode: 'cors' });
+            if (!remoteResp.ok) throw new Error(`HTTP ${remoteResp.status}`);
+            buf = await remoteResp.arrayBuffer();
+          }
+
+          const decoded = await decodeCtx.decodeAudioData(buf);
           const mono = new Float32Array(decoded.length);
           const chCount = decoded.numberOfChannels;
           for (let ch = 0; ch < chCount; ch++) {

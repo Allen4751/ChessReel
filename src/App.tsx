@@ -3,9 +3,11 @@ import { CustomizePanel } from './components/CustomizePanel';
 import { GameImporter } from './components/GameImporter';
 import { HowItWorks } from './components/HowItWorks';
 import { LandingHero } from './components/LandingHero';
+import { MobileStudioShell } from './components/MobileStudioShell';
 import { Navbar } from './components/Navbar';
 import { ReelPreview } from './components/ReelPreview';
 import { SavedProjectsModal } from './components/SavedProjectsModal';
+import { setCustomMusicData } from './lib/audio/music';
 import {
   applyMoveOverrides,
   parsePgnGame,
@@ -14,23 +16,43 @@ import {
 } from './lib/chess/parser';
 import type {
   AspectRatio,
+  CachedVideoEntry,
+  ExportQuality,
   MoveOverride,
   ParsedGame,
   PlaybackSpeed,
   ReelSettings,
   SavedReelProject,
 } from './lib/chess/types';
+import {
+  initNativeShell,
+  isNativeApp,
+  saveMp4CopyToDevice,
+  shareMp4Video,
+  subscribeNetworkStatus,
+  triggerHapticSuccess,
+} from './lib/native/bridge';
+import {
+  applyStagedOtaUpdate,
+  checkAndStageOtaUpdate,
+  finalizePendingOtaPersistence,
+  readLocalOtaManifest,
+} from './lib/native/otaUpdater';
 import { buildTimeline } from './lib/render/animator';
 import {
-  buildShareUrl,
-  deleteProjectFromStorage,
-  loadSavedProjects,
-  parseShareUrlHash,
-  saveProjectToStorage,
-} from './lib/storage/projects';
+  deleteVaultProject,
+  deleteCachedVideo,
+  loadCachedVideos,
+  loadCustomAudioFromVault,
+  loadVaultProjects,
+  saveCachedVideo,
+  saveVaultProject,
+} from './lib/storage/offlineVault';
+import { buildShareUrl, parseShareUrlHash } from './lib/storage/projects';
 import { exportGameToMp4, type ExportProgress } from './lib/video/encoder';
 
 const SPEED_STORAGE_KEY = 'chessreel_speed_v1';
+const QUALITY_STORAGE_KEY = 'chessreel_quality_v1';
 const VALID_SPEEDS: PlaybackSpeed[] = [0.25, 0.5, 0.75, 1, 1.5, 2];
 
 function loadSavedSpeed(): PlaybackSpeed {
@@ -43,6 +65,18 @@ function loadSavedSpeed(): PlaybackSpeed {
   }
 }
 
+function loadDefaultQuality(): ExportQuality {
+  if (typeof window === 'undefined') return '1080p';
+  try {
+    const saved = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (saved === '720p' || saved === '1080p') return saved;
+    if (isNativeApp() || window.innerWidth < 1024) return '720p';
+  } catch {
+    // ignore
+  }
+  return '1080p';
+}
+
 function makeDefaultSettings(game: ParsedGame): ReelSettings {
   return {
     theme: 'brown',
@@ -50,9 +84,10 @@ function makeDefaultSettings(game: ParsedGame): ReelSettings {
     backgroundStyle: 'gradient',
     customBgColor: '#1C1917',
     aspectRatio: '9:16',
+    exportQuality: loadDefaultQuality(),
     speed: loadSavedSpeed(),
     orientation: 'white',
-    showIntroCard: true,
+    showIntroCard: false,
     showOutroCard: true,
     soundEnabled: true,
     soundPack: 'chesscom-audio',
@@ -80,6 +115,14 @@ function makeDefaultSettings(game: ParsedGame): ReelSettings {
   };
 }
 
+function makeExportFilename(settings: ReelSettings, speed: PlaybackSpeed): string {
+  const slug = (settings.whiteDisplayName || 'chess')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'chess';
+  return `chessreel-${slug}-${settings.exportQuality}-${speed}x.mp4`;
+}
+
 export default function App() {
   const studioRef = useRef<HTMLElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -95,22 +138,37 @@ export default function App() {
   );
   const [parseError, setParseError] = useState<string | null>(null);
 
+  const [isOnline, setIsOnline] = useState<boolean>(true);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
+  const [exportedVideoBlob, setExportedVideoBlob] = useState<Blob | null>(null);
   const [exportedMeta, setExportedMeta] = useState<{
     speed: PlaybackSpeed;
     durationSec: number;
     aspectRatio: AspectRatio;
+    quality: ExportQuality;
   } | null>(null);
+  const [shareStatusMessage, setShareStatusMessage] = useState<string | null>(null);
 
-  const [savedProjects, setSavedProjects] = useState<SavedReelProject[]>(() =>
-    loadSavedProjects(),
-  );
+  const [savedProjects, setSavedProjects] = useState<SavedReelProject[]>([]);
+  const [cachedVideos, setCachedVideos] = useState<CachedVideoEntry[]>([]);
   const [isSavedModalOpen, setIsSavedModalOpen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [justCopiedLink, setJustCopiedLink] = useState(false);
+
+  const [appVersion, setAppVersion] = useState<string>('local');
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateStatusMessage, setUpdateStatusMessage] = useState<string | null>(null);
+  const [readyUpdate, setReadyUpdate] = useState<{
+    version: string;
+    nativePath: string;
+  } | null>(null);
+  const hasUserInteractedRef = useRef(false);
+  const isExportingRef = useRef(false);
+  isExportingRef.current = isExporting;
+  const lastOtaCheckRef = useRef(0);
 
   const effectiveGame = useMemo(
     () => applyMoveOverrides(baseGame, moveOverrides),
@@ -121,6 +179,64 @@ export default function App() {
     () => buildTimeline(effectiveGame, settings).totalDurationMs / 1000,
     [effectiveGame, settings],
   );
+
+  const runLiveUpdateCheck = async (manual = false) => {
+    const now = Date.now();
+    if (!manual && now - lastOtaCheckRef.current < 90_000) {
+      return;
+    }
+    lastOtaCheckRef.current = now;
+    setIsCheckingUpdate(true);
+    try {
+      const result = await checkAndStageOtaUpdate();
+      if (result.localVersion) {
+        setAppVersion(result.localVersion);
+      }
+      if (result.status === 'staged' && result.nativePath && result.remoteVersion) {
+        const nativePath = result.nativePath;
+        const version = result.remoteVersion;
+        if (!isExportingRef.current && !hasUserInteractedRef.current) {
+          setUpdateStatusMessage(`Applying update v${version}...`);
+          await applyStagedOtaUpdate(nativePath, version);
+        } else {
+          setReadyUpdate({ version, nativePath });
+          setUpdateStatusMessage(`Update v${version} ready (${result.changedFilesCount ?? 1} updated files).`);
+        }
+      } else if (result.message) {
+        setUpdateStatusMessage(result.message);
+      }
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  // Boot Capacitor native shell, offline vault hydration, and connectivity + OTA observer
+  useEffect(() => {
+    void initNativeShell();
+    void finalizePendingOtaPersistence();
+    void readLocalOtaManifest().then((m) => {
+      if (m?.version) setAppVersion(m.version);
+    });
+
+    const unsubNetwork = subscribeNetworkStatus((online) => {
+      setIsOnline(online);
+      if (online && isNativeApp()) {
+        void runLiveUpdateCheck(false);
+      }
+    });
+
+    void loadVaultProjects().then(setSavedProjects);
+    void loadCachedVideos().then(setCachedVideos);
+    void loadCustomAudioFromVault().then((audio) => {
+      if (audio) {
+        setCustomMusicData(audio.samples, audio.sampleRate);
+      }
+    });
+
+    return () => {
+      unsubNetwork();
+    };
+  }, []);
 
   // Restore shared replay link if #reel=... is present on load
   useEffect(() => {
@@ -153,6 +269,7 @@ export default function App() {
   };
 
   const handleLoadPgn = (nextPgn: string, orientationHint?: 'white' | 'black') => {
+    hasUserInteractedRef.current = true;
     setParseError(null);
     try {
       const game = parsePgnGame(nextPgn);
@@ -176,6 +293,8 @@ export default function App() {
             : prev.clockPreset,
       }));
       setExportError(null);
+      setShareStatusMessage(null);
+      setExportedVideoBlob(null);
       if (exportedVideoUrl) {
         URL.revokeObjectURL(exportedVideoUrl);
         setExportedVideoUrl(null);
@@ -191,6 +310,7 @@ export default function App() {
   };
 
   const handleSettingsPatch = (patch: Partial<ReelSettings>) => {
+    hasUserInteractedRef.current = true;
     if (patch.speed !== undefined) {
       try {
         window.localStorage.setItem(SPEED_STORAGE_KEY, String(patch.speed));
@@ -198,10 +318,18 @@ export default function App() {
         // ignore storage errors
       }
     }
+    if (patch.exportQuality !== undefined) {
+      try {
+        window.localStorage.setItem(QUALITY_STORAGE_KEY, patch.exportQuality);
+      } catch {
+        // ignore
+      }
+    }
     setSettings((prev) => ({ ...prev, ...patch }));
   };
 
   const handleUpdateMoveOverride = (ply: number, patch: MoveOverride) => {
+    hasUserInteractedRef.current = true;
     setMoveOverrides((prev) => ({
       ...prev,
       [ply]: {
@@ -214,6 +342,8 @@ export default function App() {
   const handleStartExport = async () => {
     setExportError(null);
     setExportedMeta(null);
+    setShareStatusMessage(null);
+    setExportedVideoBlob(null);
     if (exportedVideoUrl) {
       URL.revokeObjectURL(exportedVideoUrl);
       setExportedVideoUrl(null);
@@ -232,6 +362,7 @@ export default function App() {
       speed: settings.speed,
       durationSec: estimatedDurationSec,
       aspectRatio: settings.aspectRatio,
+      quality: settings.exportQuality,
     };
 
     try {
@@ -243,7 +374,24 @@ export default function App() {
       );
       const url = URL.createObjectURL(mp4Blob);
       setExportedVideoUrl(url);
+      setExportedVideoBlob(mp4Blob);
       setExportedMeta(exportSnapshot);
+      void triggerHapticSuccess();
+
+      const videoEntry: CachedVideoEntry = {
+        id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `${settings.whiteDisplayName} vs ${settings.blackDisplayName}`,
+        filename: makeExportFilename(settings, exportSnapshot.speed),
+        blob: mp4Blob,
+        aspectRatio: exportSnapshot.aspectRatio,
+        quality: exportSnapshot.quality,
+        speed: exportSnapshot.speed,
+        durationSec: exportSnapshot.durationSec,
+        byteSize: mp4Blob.size,
+        createdAt: new Date().toISOString(),
+      };
+      const updatedVideos = await saveCachedVideo(videoEntry);
+      setCachedVideos(updatedVideos);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setExportProgress(null);
@@ -251,7 +399,7 @@ export default function App() {
         setExportError(
           err instanceof Error
             ? err.message
-            : 'Video export failed. Try trimming the clip or increasing speed.',
+            : 'Video export failed. Try switching to 720p Fast or trimming the clip.',
         );
       }
     } finally {
@@ -264,6 +412,61 @@ export default function App() {
     exportAbortRef.current?.abort();
   };
 
+  const handleShareExportedVideo = async () => {
+    if (!exportedVideoBlob) return;
+    setShareStatusMessage(null);
+    try {
+      const filename = makeExportFilename(
+        settings,
+        exportedMeta?.speed ?? settings.speed,
+      );
+      const title = `${settings.whiteDisplayName} vs ${settings.blackDisplayName}`;
+      const outcome = await shareMp4Video(exportedVideoBlob, filename, title);
+      if (outcome === 'shared') {
+        setShareStatusMessage('Opened share sheet.');
+      } else if (outcome === 'downloaded') {
+        setShareStatusMessage('Downloaded MP4 file.');
+      }
+    } catch (err) {
+      setShareStatusMessage(
+        err instanceof Error ? err.message : 'Could not share video.',
+      );
+    }
+  };
+
+  const handleSaveExportedCopy = async () => {
+    if (!exportedVideoBlob) return;
+    setShareStatusMessage(null);
+    try {
+      const filename = makeExportFilename(
+        settings,
+        exportedMeta?.speed ?? settings.speed,
+      );
+      const result = await saveMp4CopyToDevice(exportedVideoBlob, filename);
+      setShareStatusMessage(
+        result.method === 'filesystem'
+          ? 'Saved to Documents/ChessReel.'
+          : 'Downloaded MP4 file.',
+      );
+    } catch (err) {
+      setShareStatusMessage(
+        err instanceof Error ? err.message : 'Could not save file copy.',
+      );
+    }
+  };
+
+  const handleShareCachedVideo = async (video: CachedVideoEntry) => {
+    await shareMp4Video(video.blob, video.filename, video.title);
+  };
+
+  const handleSaveCachedVideo = async (video: CachedVideoEntry) => {
+    await saveMp4CopyToDevice(video.blob, video.filename);
+  };
+
+  const handleDeleteCachedVideo = (id: string) => {
+    void deleteCachedVideo(id).then(setCachedVideos);
+  };
+
   const handleSaveProject = () => {
     const project: SavedReelProject = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -274,8 +477,7 @@ export default function App() {
       savedAt: new Date().toISOString(),
       moveCount: effectiveGame.moves.length,
     };
-    const updated = saveProjectToStorage(project);
-    setSavedProjects(updated);
+    void saveVaultProject(project).then(setSavedProjects);
     setJustSaved(true);
     window.setTimeout(() => setJustSaved(false), 2000);
   };
@@ -298,7 +500,7 @@ export default function App() {
   };
 
   const handleDeleteProject = (id: string) => {
-    setSavedProjects(deleteProjectFromStorage(id));
+    void deleteVaultProject(id).then(setSavedProjects);
   };
 
   const handleCopyShareLink = async () => {
@@ -317,80 +519,144 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f7f8fa] text-gray-900">
-      <Navbar
+      {/* Mobile-First Pinned Preview + Bottom Drawer Studio (< 1024px) */}
+      <MobileStudioShell
+        pgnText={pgnText}
+        effectiveGame={effectiveGame}
+        settings={settings}
+        parseError={parseError}
+        isOnline={isOnline}
         savedCount={savedProjects.length}
-        onJumpToStudio={scrollToStudio}
-        onOpenSaved={() => setIsSavedModalOpen(true)}
+        cachedVideosCount={cachedVideos.length}
+        estimatedDurationSec={estimatedDurationSec}
+        readyUpdate={
+          readyUpdate
+            ? {
+                version: readyUpdate.version,
+                onApply: () => void applyStagedOtaUpdate(readyUpdate.nativePath, readyUpdate.version),
+              }
+            : null
+        }
+        exportedMeta={exportedMeta}
+        exportProgress={exportProgress}
+        exportError={exportError}
+        exportedVideoUrl={exportedVideoUrl}
+        isExporting={isExporting}
+        shareStatusMessage={shareStatusMessage}
+        justSaved={justSaved}
+        justCopiedLink={justCopiedLink}
+        onLoadPgn={handleLoadPgn}
+        onSettingsPatch={handleSettingsPatch}
+        onUpdateMoveOverride={handleUpdateMoveOverride}
+        onStartExport={handleStartExport}
+        onCancelExport={handleCancelExport}
+        onShareExportedVideo={handleShareExportedVideo}
+        onSaveExportedCopy={handleSaveExportedCopy}
+        onSaveProject={handleSaveProject}
+        onCopyShareLink={handleCopyShareLink}
+        onOpenLibrary={() => setIsSavedModalOpen(true)}
       />
 
-      <LandingHero
-        onSelectPreset={handleSelectPreset}
-        onStartCustom={scrollToStudio}
-      />
+      {/* Full Desktop Studio (>= 1024px) */}
+      <div className="hidden lg:flex lg:flex-col lg:min-h-screen">
+        <Navbar
+          savedCount={savedProjects.length + cachedVideos.length}
+          onJumpToStudio={scrollToStudio}
+          onOpenSaved={() => setIsSavedModalOpen(true)}
+        />
 
-      <main
-        ref={studioRef}
-        id="studio"
-        className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8"
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left / Main Column: Importer + Preview */}
-          <div className="lg:col-span-8 space-y-6">
-            <GameImporter
-              pgnText={pgnText}
-              onLoadPgn={handleLoadPgn}
-              error={parseError}
-            />
+        <LandingHero
+          onSelectPreset={handleSelectPreset}
+          onStartCustom={scrollToStudio}
+        />
 
-            <ReelPreview
-              game={effectiveGame}
-              settings={settings}
-              onToggleOrientation={() =>
-                handleSettingsPatch({
-                  orientation: settings.orientation === 'white' ? 'black' : 'white',
-                })
-              }
-              onToggleSound={() =>
-                handleSettingsPatch({ soundEnabled: !settings.soundEnabled })
-              }
-              onUpdateMoveOverride={handleUpdateMoveOverride}
-            />
+        <main
+          ref={studioRef}
+          id="studio"
+          className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left / Main Column: Importer + Preview */}
+            <div className="lg:col-span-8 space-y-6">
+              <GameImporter
+                pgnText={pgnText}
+                onLoadPgn={handleLoadPgn}
+                error={parseError}
+                isOnline={isOnline}
+              />
+
+              <ReelPreview
+                game={effectiveGame}
+                settings={settings}
+                onToggleOrientation={() =>
+                  handleSettingsPatch({
+                    orientation: settings.orientation === 'white' ? 'black' : 'white',
+                  })
+                }
+                onToggleSound={() =>
+                  handleSettingsPatch({ soundEnabled: !settings.soundEnabled })
+                }
+                onUpdateMoveOverride={handleUpdateMoveOverride}
+              />
+            </div>
+
+            {/* Right Column: Customize & Export MP4 */}
+            <div className="lg:col-span-4">
+              <CustomizePanel
+                settings={settings}
+                excitingCount={effectiveGame.excitingMovePlies.length}
+                totalMoves={effectiveGame.moves.length}
+                hasClocksInPgn={effectiveGame.metadata.hasClocks}
+                detectedOpening={effectiveGame.metadata.opening}
+                estimatedDurationSec={estimatedDurationSec}
+                exportedMeta={exportedMeta}
+                onChange={handleSettingsPatch}
+                exportProgress={exportProgress}
+                exportError={exportError}
+                exportedVideoUrl={exportedVideoUrl}
+                isExporting={isExporting}
+                onStartExport={handleStartExport}
+                onCancelExport={handleCancelExport}
+                onShareExportedVideo={handleShareExportedVideo}
+                onSaveExportedCopy={handleSaveExportedCopy}
+                shareStatusMessage={shareStatusMessage}
+                onSaveProject={handleSaveProject}
+                onCopyShareLink={handleCopyShareLink}
+                onOpenLibrary={() => setIsSavedModalOpen(true)}
+                cachedVideosCount={cachedVideos.length}
+                justSaved={justSaved}
+                justCopiedLink={justCopiedLink}
+              />
+            </div>
           </div>
+        </main>
 
-          {/* Right Column: Customize & Export MP4 */}
-          <div className="lg:col-span-4">
-            <CustomizePanel
-              settings={settings}
-              excitingCount={effectiveGame.excitingMovePlies.length}
-              totalMoves={effectiveGame.moves.length}
-              hasClocksInPgn={effectiveGame.metadata.hasClocks}
-              detectedOpening={effectiveGame.metadata.opening}
-              estimatedDurationSec={estimatedDurationSec}
-              exportedMeta={exportedMeta}
-              onChange={handleSettingsPatch}
-              exportProgress={exportProgress}
-              exportError={exportError}
-              exportedVideoUrl={exportedVideoUrl}
-              isExporting={isExporting}
-              onStartExport={handleStartExport}
-              onCancelExport={handleCancelExport}
-              onSaveProject={handleSaveProject}
-              onCopyShareLink={handleCopyShareLink}
-              justSaved={justSaved}
-              justCopiedLink={justCopiedLink}
-            />
-          </div>
-        </div>
-      </main>
-
-      <HowItWorks />
+        <HowItWorks />
+      </div>
 
       <SavedProjectsModal
         isOpen={isSavedModalOpen}
         projects={savedProjects}
+        cachedVideos={cachedVideos}
+        isOnline={isOnline}
+        appVersion={appVersion}
+        updateStatusMessage={updateStatusMessage}
+        isCheckingUpdate={isCheckingUpdate}
+        readyUpdate={
+          readyUpdate
+            ? {
+                version: readyUpdate.version,
+                onApply: () => void applyStagedOtaUpdate(readyUpdate.nativePath, readyUpdate.version),
+              }
+            : null
+        }
+        onCheckForUpdate={() => runLiveUpdateCheck(true)}
         onClose={() => setIsSavedModalOpen(false)}
         onLoadProject={handleLoadProject}
         onDeleteProject={handleDeleteProject}
+        onShareCachedVideo={handleShareCachedVideo}
+        onSaveCachedVideo={handleSaveCachedVideo}
+        onDeleteCachedVideo={handleDeleteCachedVideo}
       />
     </div>
   );

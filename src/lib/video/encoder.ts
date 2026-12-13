@@ -1,6 +1,7 @@
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { ParsedGame, ReelSettings } from '../chess/types';
 import { ensureSoundPackLoaded, renderAudioTrackWav } from '../audio/sounds';
+import { acquireExportWakeLock } from '../native/bridge';
 import { buildTimeline, getFrameStateAtTime } from '../render/animator';
 import { getCanvasResolution, loadWatermarkLogo, renderFrame } from '../render/board';
 import { loadPieceImages } from '../render/pieces';
@@ -15,7 +16,8 @@ let ffmpegInstance: FFmpeg | null = null;
 let ffmpegLoadingPromise: Promise<FFmpeg> | null = null;
 
 /**
- * Lazily loads ffmpeg.wasm from same-origin /ffmpeg/ assets so initial page load stays lightweight.
+ * Lazily loads ffmpeg.wasm from same-origin /ffmpeg/ assets so initial page load stays lightweight
+ * and offline native Capacitor bundles work without remote CDNs.
  */
 async function getFFmpeg(onLog?: (msg: string) => void): Promise<FFmpeg> {
   if (ffmpegInstance && ffmpegInstance.loaded) {
@@ -37,10 +39,17 @@ async function getFFmpeg(onLog?: (msg: string) => void): Promise<FFmpeg> {
     }
 
     const baseURL = `${window.location.origin}/ffmpeg`;
-    const coreURL = await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript');
-    const wasmURL = await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm');
+    try {
+      const coreURL = await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript');
+      const wasmURL = await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm');
+      await ffmpeg.load({ coreURL, wasmURL });
+    } catch {
+      await ffmpeg.load({
+        coreURL: `${baseURL}/ffmpeg-core.js`,
+        wasmURL: `${baseURL}/ffmpeg-core.wasm`,
+      });
+    }
 
-    await ffmpeg.load({ coreURL, wasmURL });
     ffmpegInstance = ffmpeg;
     return ffmpeg;
   })();
@@ -71,7 +80,8 @@ function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.92): Promise<U
 }
 
 /**
- * Renders deterministic 30fps frames + board sound effects to H.264 MP4.
+ * Renders deterministic 30fps frames + board sound effects to H.264 MP4,
+ * holding a device wake lock during encoding so mobile screens stay active.
  */
 export async function exportGameToMp4(
   game: ParsedGame,
@@ -81,7 +91,7 @@ export async function exportGameToMp4(
 ): Promise<Blob> {
   const fps = 30;
   const timeline = buildTimeline(game, settings);
-  const { width, height } = getCanvasResolution(settings.aspectRatio);
+  const { width, height } = getCanvasResolution(settings.aspectRatio, settings.exportQuality);
   const totalFrames = Math.max(1, Math.round((timeline.totalDurationMs / 1000) * fps));
   const exactVideoDurationMs = (totalFrames / fps) * 1000;
 
@@ -91,27 +101,31 @@ export async function exportGameToMp4(
     message: 'Loading video encoder engine...',
   });
 
-  const [ffmpeg, pieces, logoImage] = await Promise.all([
-    getFFmpeg(),
-    loadPieceImages(settings.pieceSet),
-    loadWatermarkLogo(settings.watermarkLogoDataUrl),
-  ]);
-
-  if (signal?.aborted) {
-    throw new DOMException('Export cancelled', 'AbortError');
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Could not initialize 2D canvas context for video rendering.');
-  }
+  const releaseWakeLock = await acquireExportWakeLock();
 
   const writtenFiles: string[] = [];
+  let ffmpeg: FFmpeg | null = null;
 
   try {
+    const [loadedFfmpeg, pieces, logoImage] = await Promise.all([
+      getFFmpeg(),
+      loadPieceImages(settings.pieceSet),
+      loadWatermarkLogo(settings.watermarkLogoDataUrl),
+    ]);
+    ffmpeg = loadedFfmpeg;
+
+    if (signal?.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not initialize 2D canvas context for video rendering.');
+    }
+
     // 1. Render deterministic frames
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal?.aborted) {
@@ -258,11 +272,14 @@ export async function exportGameToMp4(
 
     return blob;
   } finally {
-    for (const file of writtenFiles) {
-      try {
-        await ffmpeg.deleteFile(file);
-      } catch {
-        // ignore cleanup errors
+    await releaseWakeLock();
+    if (ffmpeg) {
+      for (const file of writtenFiles) {
+        try {
+          await ffmpeg.deleteFile(file);
+        } catch {
+          // ignore cleanup errors
+        }
       }
     }
   }

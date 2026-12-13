@@ -147,6 +147,17 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const manifestPath = path.resolve(__dirname, 'dist/ota-manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      res.sendFile(manifestPath);
+      return;
+    }
+    res.json({ version: 'dev', builtAt: new Date().toISOString(), files: [] });
+  });
+
   app.post('/api/fetch-game', async (req, res) => {
     const rawUrl = req.body?.url;
     const parsed = parseSafeChessUrl(rawUrl);
@@ -372,8 +383,24 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          if (
+            filePath.endsWith('ota-manifest.json') ||
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

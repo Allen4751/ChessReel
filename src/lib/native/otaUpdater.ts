@@ -1,0 +1,302 @@
+import { CapacitorHttp, WebView } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { isNativeApp } from './bridge';
+
+export interface OtaFileEntry {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface OtaManifest {
+  version: string;
+  builtAt: string;
+  files: OtaFileEntry[];
+}
+
+export interface OtaCheckResult {
+  status: 'up-to-date' | 'staged' | 'error' | 'unavailable';
+  localVersion?: string;
+  remoteVersion?: string;
+  builtAt?: string;
+  nativePath?: string;
+  changedFilesCount?: number;
+  message?: string;
+}
+
+const DEFAULT_LIVE_APP_URL =
+  'https://ais-pre-jo2b4glc2qcy6ba2wvnauq-761518155838.europe-west2.run.app';
+
+const OTA_ORIGIN_STORAGE_KEY = 'chessreel_ota_origin_v1';
+const PENDING_PERSIST_KEY = 'chessreel_pending_persist_ota_v1';
+
+export function getLiveUpdateOrigin(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(OTA_ORIGIN_STORAGE_KEY);
+      if (saved && /^https?:\/\/[^/]+/i.test(saved.trim())) {
+        return saved.trim().replace(/\/+$/, '');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return DEFAULT_LIVE_APP_URL.replace(/\/+$/, '');
+}
+
+export function setLiveUpdateOrigin(url: string): string {
+  const trimmed = url.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/]+/i.test(trimmed)) {
+    throw new Error('Please enter a valid https:// app deployment URL.');
+  }
+  window.localStorage.setItem(OTA_ORIGIN_STORAGE_KEY, trimmed);
+  return trimmed;
+}
+
+export function resetLiveUpdateOrigin(): string {
+  window.localStorage.removeItem(OTA_ORIGIN_STORAGE_KEY);
+  return DEFAULT_LIVE_APP_URL.replace(/\/+$/, '');
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return arrayBufferToBase64(bytes.buffer);
+}
+
+export async function readLocalOtaManifest(): Promise<OtaManifest | null> {
+  try {
+    const res = await fetch(`/ota-manifest.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as OtaManifest;
+    if (!data || typeof data.version !== 'string' || !Array.isArray(data.files)) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures any newly activated OTA bundle path is persisted natively right after WebView reload.
+ */
+export async function finalizePendingOtaPersistence(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    const pending = window.localStorage.getItem(PENDING_PERSIST_KEY);
+    if (!pending) return;
+    await WebView.persistServerBasePath();
+    window.localStorage.removeItem(PENDING_PERSIST_KEY);
+  } catch {
+    // Retry on next boot
+  }
+}
+
+async function fetchRemoteFileAsBase64(url: string): Promise<string> {
+  if (isNativeApp()) {
+    const resp = await CapacitorHttp.get({
+      url,
+      responseType: 'arraybuffer',
+      connectTimeout: 8000,
+      readTimeout: 20000,
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`HTTP ${resp.status} while downloading update file.`);
+    }
+    if (typeof resp.data === 'string') {
+      return resp.data;
+    }
+    if (resp.data instanceof ArrayBuffer) {
+      return arrayBufferToBase64(resp.data);
+    }
+    if (typeof resp.data === 'object' && resp.data !== null) {
+      return utf8ToBase64(JSON.stringify(resp.data));
+    }
+  }
+
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} while downloading update file.`);
+  }
+  return arrayBufferToBase64(await res.arrayBuffer());
+}
+
+async function fetchLocalFileAsBase64(relPath: string): Promise<string | null> {
+  try {
+    const clean = relPath.replace(/^\/+/, '');
+    const res = await fetch(`/${clean}`);
+    if (!res.ok) return null;
+    return arrayBufferToBase64(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function pruneOldOtaBundles(keepVersion: string): Promise<void> {
+  try {
+    const listed = await Filesystem.readdir({
+      path: 'ota-bundles',
+      directory: Directory.Data,
+    });
+    for (const item of listed.files) {
+      const name = typeof item === 'string' ? item : item.name;
+      if (name && name !== keepVersion) {
+        await Filesystem.rmdir({
+          path: `ota-bundles/${name}`,
+          directory: Directory.Data,
+          recursive: true,
+        }).catch(() => {});
+      }
+    }
+  } catch {
+    // Directory may not exist yet
+  }
+}
+
+/**
+ * Checks the live Git-deployed app server for a newer build manifest and downloads
+ * only changed assets into local Capacitor storage for instant offline-safe reload.
+ */
+export async function checkAndStageOtaUpdate(): Promise<OtaCheckResult> {
+  const localManifest = await readLocalOtaManifest();
+  const localVersion = localManifest?.version;
+
+  if (!isNativeApp()) {
+    return {
+      status: 'unavailable',
+      localVersion: localVersion ?? 'web',
+      message: 'Web builds update automatically on reload.',
+    };
+  }
+
+  const origin = getLiveUpdateOrigin();
+  const manifestUrl = `${origin}/ota-manifest.json?t=${Date.now()}`;
+
+  let remoteManifest: OtaManifest;
+  try {
+    const resp = await CapacitorHttp.get({
+      url: manifestUrl,
+      responseType: 'json',
+      connectTimeout: 5500,
+      readTimeout: 8000,
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      return {
+        status: 'error',
+        localVersion,
+        message: `Update server returned HTTP ${resp.status}.`,
+      };
+    }
+    const parsed =
+      typeof resp.data === 'string' ? (JSON.parse(resp.data) as OtaManifest) : (resp.data as OtaManifest);
+
+    if (
+      !parsed ||
+      typeof parsed.version !== 'string' ||
+      !Array.isArray(parsed.files) ||
+      !parsed.files.some((f) => f.path === 'index.html')
+    ) {
+      return {
+        status: 'error',
+        localVersion,
+        message: 'Invalid update manifest from server.',
+      };
+    }
+    remoteManifest = parsed;
+  } catch (err) {
+    return {
+      status: 'error',
+      localVersion,
+      message: err instanceof Error ? err.message : 'Could not reach update server.',
+    };
+  }
+
+  if (localVersion && remoteManifest.version === localVersion) {
+    return {
+      status: 'up-to-date',
+      localVersion,
+      remoteVersion: remoteManifest.version,
+      builtAt: remoteManifest.builtAt,
+      message: 'App is up to date.',
+    };
+  }
+
+  const localShaByPath = new Map<string, string>();
+  for (const f of localManifest?.files ?? []) {
+    localShaByPath.set(f.path, f.sha256);
+  }
+
+  const bundleRoot = `ota-bundles/${remoteManifest.version}`;
+  let changedFilesCount = 0;
+
+  for (const file of remoteManifest.files) {
+    const cleanRel = file.path.replace(/^\/+/, '');
+    const unchanged = localShaByPath.get(cleanRel) === file.sha256;
+    let base64Data: string | null = null;
+
+    if (unchanged) {
+      base64Data = await fetchLocalFileAsBase64(cleanRel);
+    }
+    if (!base64Data) {
+      changedFilesCount++;
+      base64Data = await fetchRemoteFileAsBase64(`${origin}/${cleanRel}`);
+    }
+
+    await Filesystem.writeFile({
+      path: `${bundleRoot}/${cleanRel}`,
+      data: base64Data,
+      directory: Directory.Data,
+      recursive: true,
+    });
+  }
+
+  await Filesystem.writeFile({
+    path: `${bundleRoot}/ota-manifest.json`,
+    data: utf8ToBase64(JSON.stringify(remoteManifest, null, 2)),
+    directory: Directory.Data,
+    recursive: true,
+  });
+
+  const uriResult = await Filesystem.getUri({
+    path: bundleRoot,
+    directory: Directory.Data,
+  });
+
+  const nativePath = decodeURIComponent(uriResult.uri.replace(/^file:\/\//, ''));
+  await pruneOldOtaBundles(remoteManifest.version);
+
+  return {
+    status: 'staged',
+    localVersion,
+    remoteVersion: remoteManifest.version,
+    builtAt: remoteManifest.builtAt,
+    nativePath,
+    changedFilesCount,
+    message: `Update ${remoteManifest.version} downloaded and ready.`,
+  };
+}
+
+/**
+ * Switches Capacitor's local WebView asset path to the newly downloaded bundle and reloads.
+ */
+export async function applyStagedOtaUpdate(nativePath: string, version: string): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    window.localStorage.setItem(PENDING_PERSIST_KEY, version);
+  } catch {
+    // ignore
+  }
+  await WebView.setServerBasePath({ path: nativePath });
+  await WebView.persistServerBasePath();
+}

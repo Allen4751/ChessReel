@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { FileUp, Link2, Loader2 } from 'lucide-react';
+import { FileUp, Link2, Loader2, WifiOff } from 'lucide-react';
 import { isChessPlatformUrl, PRESET_GAMES } from '../lib/chess/parser';
+import { fetchGameFromPlatformUrl, triggerHapticImpact } from '../lib/native/bridge';
+import { cacheRemoteGame, getCachedRemoteGame } from '../lib/storage/offlineVault';
 
 interface ArchiveGameOption {
   url: string;
@@ -14,27 +16,41 @@ interface GameImporterProps {
   pgnText: string;
   onLoadPgn: (pgn: string, orientationHint?: 'white' | 'black') => void;
   error: string | null;
+  isOnline?: boolean;
+  compact?: boolean;
+  onGameLoaded?: () => void;
 }
 
 export const GameImporter: React.FC<GameImporterProps> = ({
   pgnText,
   onLoadPgn,
   error,
+  isOnline = true,
+  compact = false,
+  onGameLoaded,
 }) => {
   const [inputMode, setInputMode] = useState<'paste' | 'url'>('paste');
   const [draftPgn, setDraftPgn] = useState(pgnText);
   const [gameUrl, setGameUrl] = useState('');
   const [isFetching, setIsFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchNotice, setFetchNotice] = useState<string | null>(null);
   const [archiveGames, setArchiveGames] = useState<ArchiveGameOption[]>([]);
 
   React.useEffect(() => {
     setDraftPgn(pgnText);
   }, [pgnText]);
 
+  const finishLoad = (pgn: string, orientationHint?: 'white' | 'black') => {
+    onLoadPgn(pgn, orientationHint);
+    void triggerHapticImpact('light');
+    onGameLoaded?.();
+  };
+
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFetchError(null);
+    setFetchNotice(null);
 
     const trimmed = inputMode === 'url' ? gameUrl.trim() : draftPgn.trim();
     if (!trimmed) {
@@ -46,42 +62,51 @@ export const GameImporter: React.FC<GameImporterProps> = ({
       return;
     }
 
-    // Auto-detect URL even if user pasted it in the PGN box
     if (inputMode === 'url' || isChessPlatformUrl(trimmed)) {
+      if (!isOnline) {
+        const cached = await getCachedRemoteGame(trimmed);
+        if (cached) {
+          setDraftPgn(cached.pgn);
+          setFetchNotice('Loaded from offline game cache.');
+          finishLoad(cached.pgn, cached.orientation);
+          return;
+        }
+        setFetchError(
+          'You are offline and this URL is not cached yet. Paste PGN text, upload a .pgn file, or pick a classic game below.',
+        );
+        return;
+      }
+
       setIsFetching(true);
       setArchiveGames([]);
       try {
-        const res = await fetch('/api/fetch-game', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: trimmed }),
-        });
-        const data = (await res.json()) as {
-          pgn?: string;
-          orientation?: 'white' | 'black';
-          archiveGames?: ArchiveGameOption[];
-          error?: string;
-        };
-
-        if (!res.ok || !data.pgn) {
-          setFetchError(data.error || 'Could not fetch game from that URL.');
-          return;
-        }
-
+        const data = await fetchGameFromPlatformUrl(trimmed);
         if (data.archiveGames && data.archiveGames.length > 1) {
           setArchiveGames(data.archiveGames);
         }
+        await cacheRemoteGame(trimmed, data.pgn, data.orientation);
         setDraftPgn(data.pgn);
-        onLoadPgn(data.pgn, data.orientation);
-      } catch {
-        setFetchError('Network error while contacting the game importer.');
+        finishLoad(data.pgn, data.orientation);
+      } catch (err) {
+        const cached = await getCachedRemoteGame(trimmed);
+        if (cached) {
+          setDraftPgn(cached.pgn);
+          setFetchNotice('Network unavailable — loaded cached copy.');
+          finishLoad(cached.pgn, cached.orientation);
+        } else {
+          setFetchError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while contacting the game importer.',
+          );
+        }
       } finally {
         setIsFetching(false);
       }
       return;
     }
 
-    onLoadPgn(trimmed);
+    finishLoad(trimmed);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -94,7 +119,8 @@ export const GameImporter: React.FC<GameImporterProps> = ({
         setInputMode('paste');
         setDraftPgn(text);
         setFetchError(null);
-        onLoadPgn(text);
+        setFetchNotice(null);
+        finishLoad(text);
       }
     };
     reader.readAsText(file);
@@ -104,12 +130,16 @@ export const GameImporter: React.FC<GameImporterProps> = ({
   const combinedError = fetchError || error;
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div className={compact ? 'space-y-4' : 'bg-white border border-gray-200 rounded-xl p-5'}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
-          <h2 className="text-base font-bold text-gray-900">1. Import Game</h2>
+          <h2 className="text-base font-bold text-gray-900">
+            {compact ? 'Import Chess Game' : '1. Import Game'}
+          </h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            Paste PGN notation or fetch from Lichess / Chess.com
+            {isOnline
+              ? 'Paste PGN notation, upload .pgn, or fetch Lichess / Chess.com'
+              : 'Offline mode · Paste PGN, open .pgn file, or pick a classic game'}
           </p>
         </div>
 
@@ -120,7 +150,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
               setInputMode('paste');
               setFetchError(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               inputMode === 'paste'
                 ? 'bg-white text-gray-900 shadow-xs'
                 : 'text-gray-600 hover:text-gray-900'
@@ -134,12 +164,13 @@ export const GameImporter: React.FC<GameImporterProps> = ({
               setInputMode('url');
               setFetchError(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
               inputMode === 'url'
                 ? 'bg-white text-gray-900 shadow-xs'
                 : 'text-gray-600 hover:text-gray-900'
             }`}
           >
+            {!isOnline && <WifiOff className="w-3 h-3 text-amber-600" />}
             Game URL
           </button>
         </div>
@@ -151,7 +182,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
             <textarea
               value={draftPgn}
               onChange={(e) => setDraftPgn(e.target.value)}
-              rows={5}
+              rows={compact ? 4 : 5}
               placeholder='[White "Carlsen"]&#10;[Black "Nakamura"]&#10;1. e4 e5 2. Nf3 Nc6 3. Bb5 ...'
               className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2.5 text-xs font-mono text-gray-900 placeholder:text-gray-400 focus:border-emerald-700 focus:bg-white focus:outline-none"
             />
@@ -165,11 +196,11 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                 value={gameUrl}
                 onChange={(e) => setGameUrl(e.target.value)}
                 placeholder="https://lichess.org/abcdefgh or chess.com/game/live/123456"
-                className="w-full rounded-lg border border-gray-300 bg-gray-50 pl-9 pr-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-emerald-700 focus:bg-white focus:outline-none"
+                className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-gray-50 pl-9 pr-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-emerald-700 focus:bg-white focus:outline-none"
               />
             </div>
             <p className="text-xs text-gray-500">
-              Supports Lichess game URLs, Chess.com live/daily URLs, and Chess.com monthly archive API URLs.
+              Supports Lichess URLs, Chess.com live/daily URLs, and Chess.com monthly archives. Previously fetched links remain cached offline.
             </p>
           </div>
         )}
@@ -184,10 +215,10 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                 const chosen = archiveGames[Number(e.target.value)];
                 if (chosen) {
                   setDraftPgn(chosen.pgn);
-                  onLoadPgn(chosen.pgn);
+                  finishLoad(chosen.pgn);
                 }
               }}
-              className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+              className="w-full min-h-[40px] rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
             >
               {archiveGames.map((g, idx) => (
                 <option key={g.url || idx} value={idx}>
@@ -195,6 +226,12 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                 </option>
               ))}
             </select>
+          </div>
+        )}
+
+        {fetchNotice && !combinedError && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            {fetchNotice}
           </div>
         )}
 
@@ -209,7 +246,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer whitespace-nowrap shrink-0">
+            <label className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer whitespace-nowrap shrink-0">
               <FileUp className="w-3.5 h-3.5" />
               Upload .pgn
               <input
@@ -226,9 +263,9 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                 setInputMode('paste');
                 setDraftPgn(next.pgn);
                 setFetchError(null);
-                onLoadPgn(next.pgn);
+                finishLoad(next.pgn);
               }}
-              className="px-3 py-2 text-xs font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-3 py-2 text-xs font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Sample PGN
             </button>
@@ -237,7 +274,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
           <button
             type="submit"
             disabled={isFetching}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {isFetching ? (
               <>
@@ -252,6 +289,42 @@ export const GameImporter: React.FC<GameImporterProps> = ({
           </button>
         </div>
       </form>
+
+      {compact && (
+        <div className="pt-3 border-t border-gray-100">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold text-gray-700">
+              Offline Classic Master Games
+            </span>
+            <span className="text-[11px] text-gray-500">Ready offline</span>
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {PRESET_GAMES.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setInputMode('paste');
+                  setDraftPgn(preset.pgn);
+                  setFetchError(null);
+                  finishLoad(preset.pgn);
+                }}
+                className="shrink-0 w-48 text-left p-2.5 rounded-xl border border-gray-200 bg-gray-50 active:bg-emerald-50 hover:border-emerald-600 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-bold text-gray-900 truncate">
+                  {preset.title}
+                </div>
+                <div className="text-[11px] text-gray-600 truncate mt-0.5">
+                  {preset.subtitle}
+                </div>
+                <div className="text-[10px] font-mono text-gray-400 mt-1">
+                  {preset.year} · Offline ready
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
