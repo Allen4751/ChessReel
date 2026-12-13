@@ -12,12 +12,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-apk:
     name: Build ChessReel Android APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -61,6 +63,20 @@ jobs:
           name: ChessReel-APK
           path: ChessReel.apk
           retention-days: 30
+
+  publish-apk:
+    name: Publish latest APK
+    needs: build-apk
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ChessReel-APK
 
       - name: Publish direct APK download on Latest Release
         continue-on-error: true
