@@ -37,6 +37,10 @@ npm run build
 npm start
 ```
 
+### Android APK via GitHub Actions
+
+Pushing to `main` (or triggering **Build Android APK** from the GitHub **Actions** tab) compiles `ChessReel.apk` using Capacitor 8, JDK 21, and Gradle, then attaches `ChessReel.apk` to both the workflow artifacts and the `latest` GitHub Release for direct download on an Android phone.
+
 ### Environment Variables
 
 See `.env.example`:
