@@ -11,16 +11,20 @@ export interface OtaFileEntry {
 export interface OtaManifest {
   version: string;
   builtAt: string;
+  githubRepo?: string;
+  commitSha?: string;
+  buildNumber?: number;
   files: OtaFileEntry[];
 }
 
 export interface OtaCheckResult {
-  status: 'up-to-date' | 'staged' | 'error' | 'unavailable';
+  status: 'up-to-date' | 'staged' | 'apk-available' | 'error' | 'unavailable';
   localVersion?: string;
   remoteVersion?: string;
   builtAt?: string;
   nativePath?: string;
   changedFilesCount?: number;
+  apkDownloadUrl?: string;
   message?: string;
 }
 
@@ -164,9 +168,57 @@ async function pruneOldOtaBundles(keepVersion: string): Promise<void> {
   }
 }
 
+async function checkGitHubReleaseManifest(
+  localManifest: OtaManifest | null,
+): Promise<OtaCheckResult | null> {
+  const repo = localManifest?.githubRepo;
+  if (!repo || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    return null;
+  }
+  const manifestUrl = `https://github.com/${repo}/releases/download/latest/ota-manifest.json?t=${Date.now()}`;
+  const apkUrl = `https://github.com/${repo}/releases/download/latest/ChessReel.apk`;
+
+  try {
+    const resp = await CapacitorHttp.get({
+      url: manifestUrl,
+      responseType: 'json',
+      connectTimeout: 5500,
+      readTimeout: 8000,
+    });
+    if (resp.status < 200 || resp.status >= 300) return null;
+    const remote =
+      typeof resp.data === 'string'
+        ? (JSON.parse(resp.data) as OtaManifest)
+        : (resp.data as OtaManifest);
+
+    if (!remote || typeof remote.version !== 'string') return null;
+
+    const remoteNewerBuild =
+      typeof remote.buildNumber === 'number' &&
+      typeof localManifest?.buildNumber === 'number' &&
+      remote.buildNumber > localManifest.buildNumber;
+
+    if (remoteNewerBuild || (localManifest?.version && remote.version !== localManifest.version)) {
+      return {
+        status: 'apk-available',
+        localVersion: localManifest?.version,
+        remoteVersion: remote.version,
+        builtAt: remote.builtAt,
+        apkDownloadUrl: apkUrl,
+        message: remote.buildNumber
+          ? `New GitHub build #${remote.buildNumber} ready to install.`
+          : `New GitHub update v${remote.version} ready to install.`,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Checks the live Git-deployed app server for a newer build manifest and downloads
- * only changed assets into local Capacitor storage for instant offline-safe reload.
+ * Checks GitHub Releases (when installed from CI APK) and the live deployed app server
+ * for newer builds, downloading only changed assets into local Capacitor storage.
  */
 export async function checkAndStageOtaUpdate(): Promise<OtaCheckResult> {
   const localManifest = await readLocalOtaManifest();
@@ -178,6 +230,12 @@ export async function checkAndStageOtaUpdate(): Promise<OtaCheckResult> {
       localVersion: localVersion ?? 'web',
       message: 'Web builds update automatically on reload.',
     };
+  }
+
+  // First check GitHub Releases if this APK was built by GitHub Actions
+  const ghUpdate = await checkGitHubReleaseManifest(localManifest);
+  if (ghUpdate) {
+    return ghUpdate;
   }
 
   const origin = getLiveUpdateOrigin();

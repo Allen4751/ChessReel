@@ -78,6 +78,9 @@ export default defineConfig(() => {
             const manifest = {
               version: bundleHasher.digest('hex').slice(0, 12),
               builtAt: new Date().toISOString(),
+              ...(process.env.GITHUB_REPOSITORY ? {githubRepo: process.env.GITHUB_REPOSITORY} : {}),
+              ...(process.env.GITHUB_SHA ? {commitSha: process.env.GITHUB_SHA.slice(0, 7)} : {}),
+              ...(process.env.GITHUB_RUN_NUMBER ? {buildNumber: Number(process.env.GITHUB_RUN_NUMBER)} : {}),
               files: fileEntries,
             };
             fs.writeFileSync(

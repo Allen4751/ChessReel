@@ -41,6 +41,7 @@ interface CoachReviewPanelProps {
   coachAppliedToReel: boolean;
   onApplyToReel: () => void;
   onClearFromReel: () => void;
+  onStartGuidedReview?: () => void;
   compact?: boolean;
 }
 
@@ -169,6 +170,7 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
   coachAppliedToReel,
   onApplyToReel,
   onClearFromReel,
+  onStartGuidedReview,
   compact = false,
 }) => {
   const currentAnalysis =
@@ -325,6 +327,16 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                   Stamp onto Reel
                 </>
               )}
+            </button>
+          )}
+          {report && onStartGuidedReview && (
+            <button
+              type="button"
+              onClick={onStartGuidedReview}
+              className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-2 hover:bg-emerald-100 active:scale-[0.99] transition cursor-pointer whitespace-nowrap"
+            >
+              <GraduationCap className="w-4 h-4 text-emerald-700" />
+              Open Guided Review (Talking Coach)
             </button>
           )}
         </div>

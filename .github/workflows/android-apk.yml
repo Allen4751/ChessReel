@@ -40,13 +40,23 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Build web bundle & OTA manifest
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: npm run build
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
+
+      - name: Stamp Android version from GitHub build number
+        run: |
+          RUN_NUM="${{ github.run_number }}"
+          sed -i "s/versionCode [0-9]\+/versionCode ${RUN_NUM}/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"1.0.${RUN_NUM}\"/" android/app/build.gradle
 
       - name: Build debug APK
         working-directory: android
@@ -54,14 +64,18 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare ChessReel.apk
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk ChessReel.apk
+      - name: Prepare ChessReel.apk & OTA manifest
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ChessReel.apk
+          cp dist/ota-manifest.json ota-manifest.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: ChessReel-APK
-          path: ChessReel.apk
+          path: |
+            ChessReel.apk
+            ota-manifest.json
           retention-days: 30
 
   publish-apk:
@@ -84,12 +98,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view latest --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release upload latest ChessReel.apk --clobber --repo "$GH_REPO"
+            gh release upload latest ChessReel.apk ota-manifest.json --clobber --repo "$GH_REPO"
           else
-            gh release create latest ChessReel.apk \
+            gh release create latest ChessReel.apk ota-manifest.json \
               --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
               --title "ChessReel Android APK (Latest)" \
-              --notes "Tap ChessReel.apk below on your Android phone to download and install. Future web updates sync automatically inside the app." \
+              --notes "Tap ChessReel.apk below on your Android phone to download and install/update. Future web updates sync automatically inside the app." \
               --prerelease
           fi

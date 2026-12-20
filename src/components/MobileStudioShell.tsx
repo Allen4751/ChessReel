@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Download,
   Film,
   FolderOpen,
   GraduationCap,
@@ -42,6 +43,7 @@ interface MobileStudioShellProps {
   cachedVideosCount: number;
   estimatedDurationSec: number;
   readyUpdate?: { version: string; onApply: () => void } | null;
+  apkUpdate?: { version?: string; url: string; message: string } | null;
   exportedMeta: {
     speed: PlaybackSpeed;
     durationSec: number;
@@ -81,6 +83,8 @@ interface MobileStudioShellProps {
   coachAppliedToReel: boolean;
   onApplyCoachToReel: () => void;
   onClearCoachFromReel: () => void;
+  reviewMode: boolean;
+  onToggleReviewMode: (next?: boolean) => void;
 }
 
 export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
@@ -93,6 +97,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
   cachedVideosCount,
   estimatedDurationSec,
   readyUpdate = null,
+  apkUpdate = null,
   exportedMeta,
   exportProgress,
   exportError,
@@ -126,6 +131,8 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
   coachAppliedToReel,
   onApplyCoachToReel,
   onClearCoachFromReel,
+  reviewMode,
+  onToggleReviewMode,
 }) => {
   const [activeTab, setActiveTab] = useState<MobileDrawerTab>('look');
   // Start collapsed on portrait phones so the video preview renders at full phone width immediately
@@ -213,7 +220,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {readyUpdate && (
+            {readyUpdate ? (
               <button
                 type="button"
                 onClick={readyUpdate.onApply}
@@ -221,7 +228,17 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
               >
                 Update Ready · Reload
               </button>
-            )}
+            ) : apkUpdate ? (
+              <a
+                href={apkUpdate.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[30px] px-2.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                New APK
+              </a>
+            ) : null}
             <button
               type="button"
               onClick={onOpenLibrary}
@@ -256,6 +273,11 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
             onUpdateMoveOverride={onUpdateMoveOverride}
             jumpRequest={jumpRequest}
             onActivePlyChange={onActivePlyChange}
+            coachReport={coachReport}
+            isCoachAnalyzing={isCoachAnalyzing}
+            reviewMode={reviewMode}
+            onToggleReviewMode={onToggleReviewMode}
+            onRunCoachReview={onRunCoachReview}
           />
         </div>
 
@@ -332,6 +354,10 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
                 coachAppliedToReel={coachAppliedToReel}
                 onApplyToReel={onApplyCoachToReel}
                 onClearFromReel={onClearCoachFromReel}
+                onStartGuidedReview={() => {
+                  onToggleReviewMode(true);
+                  setSheetSize('collapsed');
+                }}
                 compact
               />
             ) : (

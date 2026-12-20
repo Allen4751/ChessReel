@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  GraduationCap,
   List,
   Maximize2,
   Minimize2,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import type {
   AnnotationColor,
+  CoachGameReport,
   MoveBadge,
   MoveOverride,
   ParsedGame,
@@ -34,6 +36,7 @@ import {
   stopPreviewMusic,
   updatePreviewMusicVolume,
 } from '../lib/audio/sounds';
+import { speakCoachText, stopCoachSpeech } from '../lib/coach/coachVoice';
 import { triggerHapticImpact } from '../lib/native/bridge';
 import { buildTimeline, getFrameStateAtTime } from '../lib/render/animator';
 import {
@@ -43,6 +46,7 @@ import {
   renderFrame,
 } from '../lib/render/board';
 import { loadPieceImages, type PieceImageMap } from '../lib/render/pieces';
+import { CoachReviewBanner, describeQuickMove } from './CoachReviewBanner';
 
 interface ReelPreviewProps {
   game: ParsedGame;
@@ -54,6 +58,11 @@ interface ReelPreviewProps {
   sheetExpanded?: boolean;
   jumpRequest?: { ply: number; token: number } | null;
   onActivePlyChange?: (ply: number | null) => void;
+  coachReport?: CoachGameReport | null;
+  isCoachAnalyzing?: boolean;
+  reviewMode?: boolean;
+  onToggleReviewMode?: (next?: boolean) => void;
+  onRunCoachReview?: () => void;
 }
 
 const BADGE_OPTIONS: Array<{ value: MoveBadge | null; label: string }> = [
@@ -90,6 +99,11 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   sheetExpanded = false,
   jumpRequest = null,
   onActivePlyChange,
+  coachReport = null,
+  isCoachAnalyzing = false,
+  reviewMode = false,
+  onToggleReviewMode,
+  onRunCoachReview,
 }) => {
   const isMobilePinned = variant === 'mobile-pinned';
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -104,6 +118,10 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   const lastFiredCueIndexRef = useRef<number>(-1);
   const lastScrubMoveIdxRef = useRef<number>(-1);
   const [stageFitSize, setStageFitSize] = useState<{ w: number; h: number } | null>(null);
+
+  // Coach voice state
+  const [coachVoiceEnabled, setCoachVoiceEnabled] = useState(true);
+  const [isCoachSpeaking, setIsCoachSpeaking] = useState(false);
 
   // Preview creator helpers
   const [showSafeZones, setShowSafeZones] = useState(false);
@@ -187,6 +205,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   useEffect(() => {
     return () => {
       stopPreviewMusic();
+      void stopCoachSpeech();
       if (singleTapTimerRef.current !== null) {
         window.clearTimeout(singleTapTimerRef.current);
       }
@@ -320,12 +339,28 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     }
   }, [frameState.activeMoveIndex, isPlaying, isMobilePinned]);
 
-  // Draw deterministic frame onto Canvas
+  // Draw deterministic frame onto Canvas (showing ephemeral Coach best/threat arrows in Review Mode)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const curMove = frameState.activeMove;
+    const coachAnalysis =
+      reviewMode && curMove && coachReport ? coachReport.moves[curMove.ply] : undefined;
+
+    const renderFrameState =
+      curMove && coachAnalysis && curMove.arrows.length === 0 && coachAnalysis.coachArrows.length > 0
+        ? {
+            ...frameState,
+            activeMove: {
+              ...curMove,
+              badge: curMove.badge ?? coachAnalysis.badge,
+              arrows: coachAnalysis.coachArrows,
+            },
+          }
+        : frameState;
 
     renderFrame(
       ctx,
@@ -333,12 +368,39 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
       resolution.height,
       game,
       timeline,
-      frameState,
+      renderFrameState,
       settings,
       pieces,
       logoImage,
     );
-  }, [resolution, game, timeline, frameState, settings, pieces, logoImage]);
+  }, [resolution, game, timeline, frameState, settings, pieces, logoImage, reviewMode, coachReport]);
+
+  const speakMoveNow = useCallback(
+    (move: ParsedMove | null, force = false) => {
+      if (!force && (!coachVoiceEnabled || !reviewMode)) return;
+      if (!move) {
+        if (force) {
+          void speakCoachText('Starting position. Tap next to begin reviewing the game.', {
+            onStart: () => setIsCoachSpeaking(true),
+            onEnd: () => setIsCoachSpeaking(false),
+          });
+        }
+        return;
+      }
+      const analysis = coachReport?.moves[move.ply];
+      const text = analysis
+        ? `${analysis.headline}. ${analysis.explanation}`
+        : (() => {
+            const quick = describeQuickMove(move);
+            return `${quick.headline}. ${quick.explanation}`;
+          })();
+      void speakCoachText(text, {
+        onStart: () => setIsCoachSpeaking(true),
+        onEnd: () => setIsCoachSpeaking(false),
+      });
+    },
+    [coachVoiceEnabled, reviewMode, coachReport],
+  );
 
   // Keep active move visible in side panel
   useEffect(() => {
@@ -374,9 +436,13 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         if (playAudio && settings.soundEnabled && settings.sfxVolume > 0 && timeline.soundCues[clamped]) {
           playSoundCue(timeline.soundCues[clamped].kind, settings.sfxVolume, settings.soundPack);
         }
+        if (playAudio) {
+          const targetMove = timeline.activeMoves[clamped] ?? null;
+          speakMoveNow(targetMove, false);
+        }
       }
     },
-    [settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline],
+    [settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline, speakMoveNow],
   );
 
   // Sync external Coach jump requests (key moments, eval graph taps)
@@ -392,10 +458,13 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     void triggerHapticImpact('light');
     if (frameState.activeMoveIndex <= 0) {
       jumpToMoveIndex(-1);
+      if (reviewMode && coachVoiceEnabled) {
+        void stopCoachSpeech();
+      }
     } else {
       jumpToMoveIndex(frameState.activeMoveIndex - 1, true);
     }
-  }, [frameState.activeMoveIndex, jumpToMoveIndex]);
+  }, [frameState.activeMoveIndex, jumpToMoveIndex, reviewMode, coachVoiceEnabled]);
 
   const handleStepForward = useCallback(() => {
     void triggerHapticImpact('light');
@@ -406,6 +475,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
 
   const togglePlay = useCallback(() => {
     void triggerHapticImpact('light');
+    void stopCoachSpeech();
     if (currentTimeRef.current >= timeline.totalDurationMs - 20) {
       currentTimeRef.current = 0;
       setCurrentTimeMs(0);
@@ -1013,6 +1083,28 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                void triggerHapticImpact('light');
+                const next = !reviewMode;
+                onToggleReviewMode?.(next);
+                if (next) {
+                  setIsPlaying(false);
+                } else {
+                  void stopCoachSpeech();
+                }
+              }}
+              aria-label="Toggle Coach Review mode"
+              className={`min-h-[30px] px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors border ${
+                reviewMode
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-gray-50 text-emerald-800 border-emerald-200 hover:bg-emerald-50'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              Review
+            </button>
+            <button
+              type="button"
               onClick={() => setDrawMode((v) => !v)}
               aria-label="Draw arrows on board"
               className={`min-h-[30px] px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors border ${
@@ -1062,6 +1154,36 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Chess.com-style Horizontal Move Strip + Talking Coach Speech Bubble */}
+        {reviewMode && (
+          <CoachReviewBanner
+            moves={timeline.activeMoves}
+            activeMove={activeMove}
+            report={coachReport}
+            isAnalyzing={isCoachAnalyzing}
+            voiceEnabled={coachVoiceEnabled}
+            isSpeaking={isCoachSpeaking}
+            onToggleVoice={() => {
+              setCoachVoiceEnabled((prev) => {
+                const next = !prev;
+                if (!next) void stopCoachSpeech();
+                return next;
+              });
+            }}
+            onReplaySpeech={() => speakMoveNow(activeMove, true)}
+            onSelectPly={(ply) => {
+              if (ply === null) {
+                jumpToMoveIndex(-1);
+                void stopCoachSpeech();
+                return;
+              }
+              const idx = timeline.activeMoves.findIndex((m) => m.ply === ply);
+              if (idx >= 0) jumpToMoveIndex(idx, true);
+            }}
+            onRunCoach={() => onRunCoachReview?.()}
+          />
+        )}
 
         {/* Edge-to-Edge Full-Width Stage Box (no side margins) */}
         <div
@@ -1127,25 +1249,32 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
                 type="button"
                 onClick={handleStepBack}
                 aria-label="Previous move"
-                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-800 active:bg-gray-100 cursor-pointer"
+                className={`${
+                  reviewMode ? 'px-3 gap-1' : 'min-w-[38px] sm:min-w-[42px]'
+                } min-h-[38px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-800 text-xs font-semibold active:bg-gray-100 cursor-pointer`}
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronLeft className="w-4 h-4" />
+                {reviewMode && <span>Back</span>}
               </button>
               <button
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-                className="min-w-[78px] sm:min-w-[92px] min-h-[38px] sm:min-h-[42px] px-3 sm:px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer"
+                className={`${
+                  reviewMode ? 'min-w-[52px] px-2.5' : 'min-w-[78px] sm:min-w-[92px] px-3 sm:px-4'
+                } min-h-[38px] sm:min-h-[42px] rounded-xl ${
+                  reviewMode ? 'bg-gray-100 text-gray-800 border border-gray-200' : 'bg-emerald-700 text-white'
+                } text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer`}
               >
                 {isPlaying ? (
                   <>
                     <Pause className="w-4 h-4" />
-                    Pause
+                    {!reviewMode && 'Pause'}
                   </>
                 ) : (
                   <>
                     <Play className="w-4 h-4" />
-                    Play
+                    {!reviewMode && 'Play'}
                   </>
                 )}
               </button>
@@ -1153,9 +1282,14 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
                 type="button"
                 onClick={handleStepForward}
                 aria-label="Next move"
-                className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-800 active:bg-gray-100 cursor-pointer"
+                className={`${
+                  reviewMode
+                    ? 'px-3.5 gap-1 bg-emerald-700 text-white border-emerald-700'
+                    : 'min-w-[38px] sm:min-w-[42px] bg-white text-gray-800 border-gray-200'
+                } min-h-[38px] sm:min-h-[42px] flex items-center justify-center rounded-xl border text-xs font-semibold active:scale-[0.98] transition cursor-pointer`}
               >
-                <ChevronRight className="w-5 h-5" />
+                {reviewMode && <span>Next</span>}
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
 
@@ -1275,6 +1409,35 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
         {/* Canvas Video Viewport (clean chess frame only, no black backdrop) */}
         <div className="md:col-span-7 flex flex-col items-center">
+          <div className="w-full -mx-2.5 mb-2">
+            <CoachReviewBanner
+              moves={timeline.activeMoves}
+              activeMove={activeMove}
+              report={coachReport}
+              isAnalyzing={isCoachAnalyzing}
+              voiceEnabled={coachVoiceEnabled}
+              isSpeaking={isCoachSpeaking}
+              onToggleVoice={() => {
+                setCoachVoiceEnabled((prev) => {
+                  const next = !prev;
+                  if (!next) void stopCoachSpeech();
+                  return next;
+                });
+              }}
+              onReplaySpeech={() => speakMoveNow(activeMove, true)}
+              onSelectPly={(ply) => {
+                if (ply === null) {
+                  jumpToMoveIndex(-1);
+                  void stopCoachSpeech();
+                  return;
+                }
+                const idx = timeline.activeMoves.findIndex((m) => m.ply === ply);
+                if (idx >= 0) jumpToMoveIndex(idx, true);
+              }}
+              onRunCoach={() => onRunCoachReview?.()}
+            />
+          </div>
+
           <div className="w-full flex items-center justify-center">
             {canvasViewport}
           </div>

@@ -17,6 +17,7 @@ interface SavedProjectsModalProps {
   updateStatusMessage: string | null;
   isCheckingUpdate: boolean;
   readyUpdate: { version: string; onApply: () => void } | null;
+  apkUpdate?: { version?: string; url: string; message: string } | null;
   onCheckForUpdate: () => Promise<void>;
   onClose: () => void;
   onLoadProject: (project: SavedReelProject) => void;
@@ -42,6 +43,7 @@ export const SavedProjectsModal: React.FC<SavedProjectsModalProps> = ({
   updateStatusMessage,
   isCheckingUpdate,
   readyUpdate,
+  apkUpdate = null,
   onCheckForUpdate,
   onClose,
   onLoadProject,
@@ -290,6 +292,16 @@ export const SavedProjectsModal: React.FC<SavedProjectsModalProps> = ({
                 >
                   Apply v{readyUpdate.version}
                 </button>
+              ) : apkUpdate ? (
+                <a
+                  href={apkUpdate.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Get APK
+                </a>
               ) : (
                 <button
                   type="button"

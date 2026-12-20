@@ -172,6 +172,11 @@ export default function App() {
     version: string;
     nativePath: string;
   } | null>(null);
+  const [apkUpdate, setApkUpdate] = useState<{
+    version?: string;
+    url: string;
+    message: string;
+  } | null>(null);
   const hasUserInteractedRef = useRef(false);
   const isExportingRef = useRef(false);
   isExportingRef.current = isExporting;
@@ -185,6 +190,7 @@ export default function App() {
   const [coachError, setCoachError] = useState<string | null>(null);
   const [coachDepthPreset, setCoachDepthPreset] = useState<CoachDepthPreset>('quick');
   const [coachAppliedToReel, setCoachAppliedToReel] = useState(false);
+  const [reviewMode, setReviewMode] = useState(false);
   const [activePly, setActivePly] = useState<number | null>(null);
   const [jumpRequest, setJumpRequest] = useState<{ ply: number; token: number } | null>(null);
 
@@ -221,9 +227,17 @@ export default function App() {
       if (result.localVersion) {
         setAppVersion(result.localVersion);
       }
-      if (result.status === 'staged' && result.nativePath && result.remoteVersion) {
+      if (result.status === 'apk-available' && result.apkDownloadUrl) {
+        setApkUpdate({
+          version: result.remoteVersion,
+          url: result.apkDownloadUrl,
+          message: result.message || 'New Android APK update available on GitHub.',
+        });
+        setUpdateStatusMessage(result.message || 'New Android APK available on GitHub.');
+      } else if (result.status === 'staged' && result.nativePath && result.remoteVersion) {
         const nativePath = result.nativePath;
         const version = result.remoteVersion;
+        setApkUpdate(null);
         if (!isExportingRef.current && !hasUserInteractedRef.current) {
           setUpdateStatusMessage(`Applying update v${version}...`);
           await applyStagedOtaUpdate(nativePath, version);
@@ -232,6 +246,9 @@ export default function App() {
           setUpdateStatusMessage(`Update v${version} ready (${result.changedFilesCount ?? 1} updated files).`);
         }
       } else if (result.message) {
+        if (result.status === 'up-to-date') {
+          setApkUpdate(null);
+        }
         setUpdateStatusMessage(result.message);
       }
     } finally {
@@ -310,6 +327,7 @@ export default function App() {
       setCoachProgress(null);
       setCoachError(null);
       setCoachAppliedToReel(false);
+      setReviewMode(false);
       setActivePly(null);
       setSettings((prev) => ({
         ...prev,
@@ -396,9 +414,12 @@ export default function App() {
       });
       setCoachReport(report);
       setCoachAppliedToReel(false);
-      // Jump straight to the first key mistake/brilliancy if there is one
+      setReviewMode(true);
+      // Jump straight to the first key mistake/brilliancy (or move 1) so Coach talks right away
       if (report.keyMomentPlies.length > 0) {
         setJumpRequest({ ply: report.keyMomentPlies[0], token: Date.now() });
+      } else if (baseGame.moves.length > 0) {
+        setJumpRequest({ ply: 1, token: Date.now() });
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -651,6 +672,7 @@ export default function App() {
               }
             : null
         }
+        apkUpdate={apkUpdate}
         exportedMeta={exportedMeta}
         exportProgress={exportProgress}
         exportError={exportError}
@@ -684,6 +706,10 @@ export default function App() {
         coachAppliedToReel={coachAppliedToReel}
         onApplyCoachToReel={handleApplyCoachToReel}
         onClearCoachFromReel={handleClearCoachFromReel}
+        reviewMode={reviewMode}
+        onToggleReviewMode={(next) =>
+          setReviewMode((prev) => (typeof next === 'boolean' ? next : !prev))
+        }
       />
 
       {/* Full Desktop Studio (>= 1024px) */}
@@ -728,6 +754,13 @@ export default function App() {
                 onUpdateMoveOverride={handleUpdateMoveOverride}
                 jumpRequest={jumpRequest}
                 onActivePlyChange={setActivePly}
+                coachReport={coachReport}
+                isCoachAnalyzing={isCoachAnalyzing}
+                reviewMode={reviewMode}
+                onToggleReviewMode={(next) =>
+                  setReviewMode((prev) => (typeof next === 'boolean' ? next : !prev))
+                }
+                onRunCoachReview={() => void handleRunCoachReview()}
               />
 
               <CoachReviewPanel
@@ -745,6 +778,13 @@ export default function App() {
                 coachAppliedToReel={coachAppliedToReel}
                 onApplyToReel={handleApplyCoachToReel}
                 onClearFromReel={handleClearCoachFromReel}
+                onStartGuidedReview={() => {
+                  setReviewMode(true);
+                  if (activePly === null && effectiveGame.moves.length > 0) {
+                    setJumpRequest({ ply: 1, token: Date.now() });
+                  }
+                  studioRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
               />
             </div>
 
@@ -798,6 +838,7 @@ export default function App() {
               }
             : null
         }
+        apkUpdate={apkUpdate}
         onCheckForUpdate={() => runLiveUpdateCheck(true)}
         onClose={() => setIsSavedModalOpen(false)}
         onLoadProject={handleLoadProject}

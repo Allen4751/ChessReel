@@ -23,6 +23,7 @@
 	},
 	"packageClassList": [
 		"KeepAwakePlugin",
+		"TextToSpeechPlugin",
 		"FilesystemPlugin",
 		"HapticsPlugin",
 		"CAPNetworkPlugin",
