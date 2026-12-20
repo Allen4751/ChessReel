@@ -4,25 +4,32 @@ import {
   ChevronUp,
   Film,
   FolderOpen,
+  GraduationCap,
   Palette,
   Sliders,
   Upload,
 } from 'lucide-react';
 import type {
   AspectRatio,
+  CoachGameReport,
   ExportQuality,
   MoveOverride,
   ParsedGame,
   PlaybackSpeed,
   ReelSettings,
 } from '../lib/chess/types';
+import type {
+  CoachAnalysisProgress,
+  CoachDepthPreset,
+} from '../lib/coach/coachAnalyzer';
 import { triggerHapticImpact } from '../lib/native/bridge';
 import type { ExportProgress } from '../lib/video/encoder';
+import { CoachReviewPanel } from './CoachReviewPanel';
 import { CustomizePanel } from './CustomizePanel';
 import { GameImporter } from './GameImporter';
 import { ReelPreview } from './ReelPreview';
 
-export type MobileDrawerTab = 'import' | 'look' | 'audio' | 'export';
+export type MobileDrawerTab = 'import' | 'coach' | 'look' | 'audio' | 'export';
 type SheetSize = 'collapsed' | 'half' | 'expanded';
 
 interface MobileStudioShellProps {
@@ -58,6 +65,22 @@ interface MobileStudioShellProps {
   onSaveProject: () => void;
   onCopyShareLink: () => void;
   onOpenLibrary: () => void;
+  // Coach Review props
+  coachReport: CoachGameReport | null;
+  isCoachAnalyzing: boolean;
+  coachProgress: CoachAnalysisProgress | null;
+  coachError: string | null;
+  coachDepthPreset: CoachDepthPreset;
+  onChangeCoachDepthPreset: (preset: CoachDepthPreset) => void;
+  onRunCoachReview: () => void;
+  onCancelCoachReview: () => void;
+  activePly: number | null;
+  jumpRequest: { ply: number; token: number } | null;
+  onJumpToPly: (ply: number) => void;
+  onActivePlyChange: (ply: number | null) => void;
+  coachAppliedToReel: boolean;
+  onApplyCoachToReel: () => void;
+  onClearCoachFromReel: () => void;
 }
 
 export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
@@ -88,6 +111,21 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
   onSaveProject,
   onCopyShareLink,
   onOpenLibrary,
+  coachReport,
+  isCoachAnalyzing,
+  coachProgress,
+  coachError,
+  coachDepthPreset,
+  onChangeCoachDepthPreset,
+  onRunCoachReview,
+  onCancelCoachReview,
+  activePly,
+  jumpRequest,
+  onJumpToPly,
+  onActivePlyChange,
+  coachAppliedToReel,
+  onApplyCoachToReel,
+  onClearCoachFromReel,
 }) => {
   const [activeTab, setActiveTab] = useState<MobileDrawerTab>('look');
   // Start collapsed on portrait phones so the video preview renders at full phone width immediately
@@ -102,8 +140,9 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'import', label: 'Import', icon: Upload },
+    { id: 'coach', label: 'Coach', icon: GraduationCap },
     { id: 'look', label: 'Look', icon: Palette },
-    { id: 'audio', label: 'Pace & SFX', icon: Sliders },
+    { id: 'audio', label: 'Pace', icon: Sliders },
     { id: 'export', label: 'Export', icon: Film },
   ];
 
@@ -215,6 +254,8 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
               onSettingsPatch({ soundEnabled: !settings.soundEnabled })
             }
             onUpdateMoveOverride={onUpdateMoveOverride}
+            jumpRequest={jumpRequest}
+            onActivePlyChange={onActivePlyChange}
           />
         </div>
 
@@ -273,7 +314,25 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
                 error={parseError}
                 isOnline={isOnline}
                 compact
-                onGameLoaded={() => setActiveTab('look')}
+                onGameLoaded={() => setActiveTab('coach')}
+              />
+            ) : activeTab === 'coach' ? (
+              <CoachReviewPanel
+                game={effectiveGame}
+                report={coachReport}
+                isAnalyzing={isCoachAnalyzing}
+                progress={coachProgress}
+                error={coachError}
+                depthPreset={coachDepthPreset}
+                onChangeDepthPreset={onChangeCoachDepthPreset}
+                onRunReview={onRunCoachReview}
+                onCancelReview={onCancelCoachReview}
+                activePly={activePly}
+                onJumpToPly={onJumpToPly}
+                coachAppliedToReel={coachAppliedToReel}
+                onApplyToReel={onApplyCoachToReel}
+                onClearFromReel={onClearCoachFromReel}
+                compact
               />
             ) : (
               <CustomizePanel
@@ -312,7 +371,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         aria-label="Mobile Studio Navigation"
         className="bg-white/95 backdrop-blur-md border-t border-gray-200 pb-safe shrink-0 z-30"
       >
-        <div className="grid grid-cols-4 h-13 landscape:h-10">
+        <div className="grid grid-cols-5 h-13 landscape:h-10">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id && sheetSize !== 'collapsed';

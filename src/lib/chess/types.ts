@@ -112,6 +112,58 @@ export interface MoveOverride {
   squareMarks?: BoardSquareMark[];
 }
 
+export type CoachClassification =
+  | 'brilliant'
+  | 'great'
+  | 'best'
+  | 'excellent'
+  | 'good'
+  | 'book'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder';
+
+export interface CoachMoveAnalysis {
+  ply: number;
+  classification: CoachClassification;
+  badge?: MoveBadge;
+  evalBeforeCp: number;
+  evalAfterCp: number;
+  mateBefore?: number;
+  mateAfter?: number;
+  winChanceBefore: number; // 0..100 for mover
+  winChanceAfter: number; // 0..100 for mover
+  winChanceLoss: number; // >= 0
+  playedSan: string;
+  playedUci: string;
+  bestMoveUci?: string;
+  bestMoveSan?: string;
+  bestLineSan: string[];
+  refutationLineSan: string[];
+  headline: string;
+  explanation: string;
+  shortCaption: string; // concise caption suitable for exported video frames
+  coachArrows: BoardArrow[];
+  isKeyMoment: boolean;
+}
+
+export interface CoachSideSummary {
+  accuracy: number; // 0..100
+  avgWinLoss: number;
+  estimatedElo: number;
+  counts: Record<CoachClassification, number>;
+}
+
+export interface CoachGameReport {
+  engineName: string;
+  depth: number;
+  analyzedAt: string;
+  white: CoachSideSummary;
+  black: CoachSideSummary;
+  moves: Record<number, CoachMoveAnalysis>; // keyed by 1-based ply
+  keyMomentPlies: number[];
+}
+
 export interface ReelSettings {
   theme: BoardTheme;
   pieceSet: PieceSetId;

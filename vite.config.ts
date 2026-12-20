@@ -47,6 +47,17 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(ffmpegCoreDir)) {
             fs.cpSync(ffmpegCoreDir, distFfmpeg, {recursive: true, force: true});
           }
+          const stockfishBinDir = path.resolve(__dirname, 'node_modules/stockfish/bin');
+          const distStockfish = path.resolve(distDir, 'stockfish');
+          if (fs.existsSync(distDir) && fs.existsSync(stockfishBinDir)) {
+            fs.mkdirSync(distStockfish, {recursive: true});
+            for (const file of ['stockfish-19-lite-single.js', 'stockfish-19-lite-single.wasm']) {
+              const srcFile = path.join(stockfishBinDir, file);
+              if (fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(distStockfish, file));
+              }
+            }
+          }
 
           if (fs.existsSync(distDir)) {
             const relFiles = walkDirFiles(distDir, distDir).sort();

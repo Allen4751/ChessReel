@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CoachReviewPanel } from './components/CoachReviewPanel';
 import { CustomizePanel } from './components/CustomizePanel';
 import { GameImporter } from './components/GameImporter';
 import { HowItWorks } from './components/HowItWorks';
@@ -17,6 +18,7 @@ import {
 import type {
   AspectRatio,
   CachedVideoEntry,
+  CoachGameReport,
   ExportQuality,
   MoveOverride,
   ParsedGame,
@@ -24,6 +26,11 @@ import type {
   ReelSettings,
   SavedReelProject,
 } from './lib/chess/types';
+import {
+  analyzeGameWithCoach,
+  type CoachAnalysisProgress,
+  type CoachDepthPreset,
+} from './lib/coach/coachAnalyzer';
 import {
   initNativeShell,
   isNativeApp,
@@ -170,10 +177,32 @@ export default function App() {
   isExportingRef.current = isExporting;
   const lastOtaCheckRef = useRef(0);
 
-  const effectiveGame = useMemo(
-    () => applyMoveOverrides(baseGame, moveOverrides),
-    [baseGame, moveOverrides],
-  );
+  // Coach Review (Stockfish 19 WASM) state
+  const coachAbortRef = useRef<AbortController | null>(null);
+  const [coachReport, setCoachReport] = useState<CoachGameReport | null>(null);
+  const [isCoachAnalyzing, setIsCoachAnalyzing] = useState(false);
+  const [coachProgress, setCoachProgress] = useState<CoachAnalysisProgress | null>(null);
+  const [coachError, setCoachError] = useState<string | null>(null);
+  const [coachDepthPreset, setCoachDepthPreset] = useState<CoachDepthPreset>('quick');
+  const [coachAppliedToReel, setCoachAppliedToReel] = useState(false);
+  const [activePly, setActivePly] = useState<number | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<{ ply: number; token: number } | null>(null);
+
+  const effectiveGame = useMemo(() => {
+    const withOverrides = applyMoveOverrides(baseGame, moveOverrides);
+    if (!coachReport) return withOverrides;
+    const moves = withOverrides.moves.map((m) => {
+      const a = coachReport.moves[m.ply];
+      if (!a) return m;
+      return {
+        ...m,
+        evalBeforeCp: a.evalBeforeCp,
+        evalAfterCp: a.evalAfterCp,
+        mateIn: a.mateAfter,
+      };
+    });
+    return { ...withOverrides, moves };
+  }, [baseGame, moveOverrides, coachReport]);
 
   const estimatedDurationSec = useMemo(
     () => buildTimeline(effectiveGame, settings).totalDurationMs / 1000,
@@ -271,11 +300,17 @@ export default function App() {
   const handleLoadPgn = (nextPgn: string, orientationHint?: 'white' | 'black') => {
     hasUserInteractedRef.current = true;
     setParseError(null);
+    coachAbortRef.current?.abort();
     try {
       const game = parsePgnGame(nextPgn);
       setPgnText(nextPgn);
       setBaseGame(game);
       setMoveOverrides({});
+      setCoachReport(null);
+      setCoachProgress(null);
+      setCoachError(null);
+      setCoachAppliedToReel(false);
+      setActivePly(null);
       setSettings((prev) => ({
         ...prev,
         orientation: orientationHint ?? 'white',
@@ -337,6 +372,85 @@ export default function App() {
         ...patch,
       },
     }));
+  };
+
+  const handleRunCoachReview = async () => {
+    hasUserInteractedRef.current = true;
+    coachAbortRef.current?.abort();
+    const controller = new AbortController();
+    coachAbortRef.current = controller;
+    setIsCoachAnalyzing(true);
+    setCoachError(null);
+    setCoachProgress({
+      completedPlies: 0,
+      totalPlies: baseGame.moves.length,
+      currentMoveLabel: 'Starting Stockfish 19...',
+      currentDepth: 0,
+      phase: 'loading-engine',
+    });
+
+    try {
+      const report = await analyzeGameWithCoach(baseGame, coachDepthPreset, {
+        signal: controller.signal,
+        onProgress: setCoachProgress,
+      });
+      setCoachReport(report);
+      setCoachAppliedToReel(false);
+      // Jump straight to the first key mistake/brilliancy if there is one
+      if (report.keyMomentPlies.length > 0) {
+        setJumpRequest({ ply: report.keyMomentPlies[0], token: Date.now() });
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setCoachError(
+          err instanceof Error
+            ? err.message
+            : 'Could not complete Coach review on this device.',
+        );
+      }
+    } finally {
+      setIsCoachAnalyzing(false);
+      coachAbortRef.current = null;
+    }
+  };
+
+  const handleCancelCoachReview = () => {
+    coachAbortRef.current?.abort();
+  };
+
+  const handleJumpToPly = (ply: number) => {
+    setJumpRequest({ ply, token: Date.now() });
+  };
+
+  const handleApplyCoachToReel = () => {
+    if (!coachReport) return;
+    hasUserInteractedRef.current = true;
+    const stamped: Record<number, MoveOverride> = { ...moveOverrides };
+    for (const m of baseGame.moves) {
+      const a = coachReport.moves[m.ply];
+      if (!a) continue;
+      if (
+        a.classification === 'blunder' ||
+        a.classification === 'mistake' ||
+        a.classification === 'inaccuracy' ||
+        a.classification === 'brilliant' ||
+        a.classification === 'great'
+      ) {
+        stamped[m.ply] = {
+          badge: a.badge ?? null,
+          comment: a.shortCaption,
+          arrows: a.coachArrows,
+        };
+      }
+    }
+    setMoveOverrides(stamped);
+    setCoachAppliedToReel(true);
+    setSettings((prev) => ({ ...prev, showMoveBadges: true, showEvalBar: true }));
+  };
+
+  const handleClearCoachFromReel = () => {
+    setMoveOverrides({});
+    setCoachAppliedToReel(false);
   };
 
   const handleStartExport = async () => {
@@ -555,6 +669,21 @@ export default function App() {
         onSaveProject={handleSaveProject}
         onCopyShareLink={handleCopyShareLink}
         onOpenLibrary={() => setIsSavedModalOpen(true)}
+        coachReport={coachReport}
+        isCoachAnalyzing={isCoachAnalyzing}
+        coachProgress={coachProgress}
+        coachError={coachError}
+        coachDepthPreset={coachDepthPreset}
+        onChangeCoachDepthPreset={setCoachDepthPreset}
+        onRunCoachReview={() => void handleRunCoachReview()}
+        onCancelCoachReview={handleCancelCoachReview}
+        activePly={activePly}
+        jumpRequest={jumpRequest}
+        onJumpToPly={handleJumpToPly}
+        onActivePlyChange={setActivePly}
+        coachAppliedToReel={coachAppliedToReel}
+        onApplyCoachToReel={handleApplyCoachToReel}
+        onClearCoachFromReel={handleClearCoachFromReel}
       />
 
       {/* Full Desktop Studio (>= 1024px) */}
@@ -576,7 +705,7 @@ export default function App() {
           className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8"
         >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left / Main Column: Importer + Preview */}
+            {/* Left / Main Column: Importer + Preview + Coach Review */}
             <div className="lg:col-span-8 space-y-6">
               <GameImporter
                 pgnText={pgnText}
@@ -597,6 +726,25 @@ export default function App() {
                   handleSettingsPatch({ soundEnabled: !settings.soundEnabled })
                 }
                 onUpdateMoveOverride={handleUpdateMoveOverride}
+                jumpRequest={jumpRequest}
+                onActivePlyChange={setActivePly}
+              />
+
+              <CoachReviewPanel
+                game={effectiveGame}
+                report={coachReport}
+                isAnalyzing={isCoachAnalyzing}
+                progress={coachProgress}
+                error={coachError}
+                depthPreset={coachDepthPreset}
+                onChangeDepthPreset={setCoachDepthPreset}
+                onRunReview={() => void handleRunCoachReview()}
+                onCancelReview={handleCancelCoachReview}
+                activePly={activePly}
+                onJumpToPly={handleJumpToPly}
+                coachAppliedToReel={coachAppliedToReel}
+                onApplyToReel={handleApplyCoachToReel}
+                onClearFromReel={handleClearCoachFromReel}
               />
             </div>
 

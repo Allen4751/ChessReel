@@ -52,6 +52,8 @@ interface ReelPreviewProps {
   onUpdateMoveOverride: (ply: number, patch: MoveOverride) => void;
   variant?: 'desktop' | 'mobile-pinned';
   sheetExpanded?: boolean;
+  jumpRequest?: { ply: number; token: number } | null;
+  onActivePlyChange?: (ply: number | null) => void;
 }
 
 const BADGE_OPTIONS: Array<{ value: MoveBadge | null; label: string }> = [
@@ -86,6 +88,8 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   onUpdateMoveOverride,
   variant = 'desktop',
   sheetExpanded = false,
+  jumpRequest = null,
+  onActivePlyChange,
 }) => {
   const isMobilePinned = variant === 'mobile-pinned';
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -375,6 +379,15 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     [settings.soundEnabled, settings.sfxVolume, settings.soundPack, timeline],
   );
 
+  // Sync external Coach jump requests (key moments, eval graph taps)
+  useEffect(() => {
+    if (!jumpRequest) return;
+    const idx = timeline.activeMoves.findIndex((m) => m.ply === jumpRequest.ply);
+    if (idx >= 0) {
+      jumpToMoveIndex(idx, true);
+    }
+  }, [jumpRequest, timeline.activeMoves, jumpToMoveIndex]);
+
   const handleStepBack = useCallback(() => {
     void triggerHapticImpact('light');
     if (frameState.activeMoveIndex <= 0) {
@@ -482,6 +495,10 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   }, [timeline.activeMoves]);
 
   const activeMove = frameState.activeMove;
+
+  useEffect(() => {
+    onActivePlyChange?.(activeMove ? activeMove.ply : null);
+  }, [activeMove?.ply, onActivePlyChange]);
   const isValidSquare = (sq: string) => /^[a-h][1-8]$/.test(sq.trim().toLowerCase());
 
   const handleAddArrow = () => {

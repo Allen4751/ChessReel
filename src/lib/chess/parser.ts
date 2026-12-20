@@ -271,12 +271,30 @@ function extractInlineNags(pgnBody: string): Array<MoveBadge | undefined> {
 }
 
 /**
+ * Extracts a Chess.com or Lichess URL from pasted text (including mobile share captions).
+ */
+export function extractChessUrl(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(
+    /(?:https?:\/\/)?(?:www\.|m\.|api\.|link\.)?(?:lichess\.org|chess\.com)\/[^\s<>"')]+/i,
+  );
+  if (!match) return null;
+  const raw = match[0].replace(/[.,;!?]+$/, '');
+  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+}
+
+/**
  * Checks whether a user string looks like a Chess.com or Lichess URL rather than raw PGN.
  */
 export function isChessPlatformUrl(input: string): boolean {
   const trimmed = input.trim();
-  if (!trimmed || trimmed.includes('\n')) return false;
-  return /^(https?:\/\/)?(www\.|api\.)?(lichess\.org|chess\.com)\//i.test(trimmed);
+  if (!trimmed) return false;
+  // Raw PGN typically has headers like [White "..."] or move sequences like "1. e4"
+  if (/^\s*\[[A-Za-z]+\s+"/.test(trimmed) || /\b1\.\s*[a-hNBRQK]/i.test(trimmed)) {
+    return false;
+  }
+  return extractChessUrl(trimmed) !== null;
 }
 
 /**

@@ -291,6 +291,7 @@ export async function saveMp4CopyToDevice(
 export interface FetchedGameResult {
   pgn: string;
   orientation?: 'white' | 'black';
+  notice?: string;
   archiveGames?: Array<{
     url: string;
     white: string;
@@ -300,17 +301,80 @@ export interface FetchedGameResult {
   }>;
 }
 
+export class GameFetchError extends Error {
+  needsUsername?: boolean;
+  gameId?: string;
+  gameType?: 'live' | 'daily';
+
+  constructor(
+    message: string,
+    opts?: { needsUsername?: boolean; gameId?: string; gameType?: 'live' | 'daily' },
+  ) {
+    super(message);
+    this.name = 'GameFetchError';
+    this.needsUsername = opts?.needsUsername;
+    this.gameId = opts?.gameId;
+    this.gameType = opts?.gameType;
+  }
+}
+
 const ALLOWED_HOSTS = new Set([
   'lichess.org',
   'www.lichess.org',
   'chess.com',
   'www.chess.com',
+  'm.chess.com',
   'api.chess.com',
 ]);
 
 const TCN_CHARS =
   'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?~{}(^)[_]@#$,./&-*+=';
 const PROMO_PIECES = ['q', 'n', 'r', 'b'] as const;
+
+function sanitizeUsername(raw?: string): string | null {
+  if (!raw) return null;
+  const clean = raw.trim().replace(/^@/, '');
+  if (!/^[a-zA-Z0-9_-]{2,40}$/.test(clean)) return null;
+  return clean.toLowerCase();
+}
+
+function parseChessComGameUrl(
+  pathname: string,
+): { gameType: 'live' | 'daily'; gameId: string } | null {
+  const m =
+    pathname.match(/\/(?:analysis\/)?game\/(live|daily)\/(\d{4,18})(?:\/|$)/i) ??
+    pathname.match(/\/(live|daily)\/game\/(\d{4,18})(?:\/|$)/i) ??
+    pathname.match(/\/game\/(\d{4,18})(?:\/|$)/i);
+  if (!m) return null;
+  if (m.length === 3) {
+    return {
+      gameType: m[1].toLowerCase() === 'daily' ? 'daily' : 'live',
+      gameId: m[2],
+    };
+  }
+  return { gameType: 'live', gameId: m[1] };
+}
+
+function splitMultiPgn(text: string): NonNullable<FetchedGameResult['archiveGames']> {
+  const chunks = text
+    .split(/\n(?=\[Event\s)/)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 20 && /\b1\.\s/.test(c));
+
+  return chunks.map((pgn) => {
+    const white = pgn.match(/\[White\s+"([^"]+)"\]/)?.[1] ?? 'White';
+    const black = pgn.match(/\[Black\s+"([^"]+)"\]/)?.[1] ?? 'Black';
+    const date = pgn.match(/\[Date\s+"([^"]+)"\]/)?.[1] ?? '';
+    const site = pgn.match(/\[Site\s+"([^"]+)"\]/)?.[1] ?? '';
+    return {
+      url: site.startsWith('http') ? site : '',
+      white,
+      black,
+      date: date.includes('?') ? '' : date,
+      pgn,
+    };
+  });
+}
 
 function decodeTcnToMoves(moveList: string, startFen?: string): Chess | null {
   if (!moveList || moveList.length % 2 !== 0) return null;
@@ -370,52 +434,173 @@ function decodeTcnToMoves(moveList: string, startFen?: string): Chess | null {
   return chess;
 }
 
+async function lookupNativeChessComByUsername(
+  username: string,
+  targetGameId?: string,
+): Promise<{
+  games: NonNullable<FetchedGameResult['archiveGames']>;
+  matched?: NonNullable<FetchedGameResult['archiveGames']>[number];
+} | null> {
+  const archResp = await CapacitorHttp.get({
+    url: `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`,
+    headers: { Accept: 'application/json' },
+  });
+  if (archResp.status < 200 || archResp.status >= 300) return null;
+  const archiveUrls = Array.isArray((archResp.data as { archives?: string[] })?.archives)
+    ? ((archResp.data as { archives: string[] }).archives)
+    : [];
+  if (archiveUrls.length === 0) return { games: [] };
+
+  const monthsToCheck = targetGameId
+    ? archiveUrls.slice(-6).reverse()
+    : [archiveUrls[archiveUrls.length - 1]];
+  let latestGames: NonNullable<FetchedGameResult['archiveGames']> = [];
+
+  for (const monthUrl of monthsToCheck) {
+    const resp = await CapacitorHttp.get({
+      url: monthUrl,
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.status < 200 || resp.status >= 300) continue;
+    const rawList =
+      ((resp.data as {
+        games?: Array<{
+          url?: string;
+          pgn?: string;
+          white?: { username?: string };
+          black?: { username?: string };
+          end_time?: number;
+        }>;
+      })?.games) ?? [];
+
+    if (latestGames.length === 0 && rawList.length > 0) {
+      latestGames = rawList
+        .filter((g) => typeof g.pgn === 'string' && g.pgn.trim().length > 0)
+        .slice(-25)
+        .reverse()
+        .map((g) => ({
+          url: g.url ?? '',
+          white: g.white?.username ?? 'White',
+          black: g.black?.username ?? 'Black',
+          date: g.end_time ? new Date(g.end_time * 1000).toISOString().slice(0, 10) : '',
+          pgn: g.pgn!,
+        }));
+    }
+
+    if (targetGameId) {
+      const hit = rawList.find(
+        (g) => typeof g.url === 'string' && typeof g.pgn === 'string' && g.url.endsWith(`/${targetGameId}`),
+      );
+      if (hit && hit.pgn) {
+        return {
+          games: latestGames,
+          matched: {
+            url: hit.url ?? '',
+            white: hit.white?.username ?? 'White',
+            black: hit.black?.username ?? 'Black',
+            date: hit.end_time ? new Date(hit.end_time * 1000).toISOString().slice(0, 10) : '',
+            pgn: hit.pgn,
+          },
+        };
+      }
+    }
+  }
+
+  return { games: latestGames };
+}
+
 /**
- * Imports a Lichess or Chess.com URL via CapacitorHttp on native mobile devices
- * (where no Express backend exists) or via `/api/fetch-game` on web browsers.
+ * Imports a Lichess/Chess.com URL or Chess.com username via CapacitorHttp on native mobile
+ * devices or via `/api/fetch-game` on web browsers.
  */
-export async function fetchGameFromPlatformUrl(rawUrl: string): Promise<FetchedGameResult> {
+export async function fetchGameFromPlatformUrl(
+  rawUrl: string,
+  username?: string,
+): Promise<FetchedGameResult> {
   if (!isNativeApp()) {
     const res = await fetch('/api/fetch-game', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: rawUrl }),
+      body: JSON.stringify({ url: rawUrl, username }),
     });
-    const data = (await res.json()) as FetchedGameResult & { error?: string };
+    const data = (await res.json()) as FetchedGameResult & {
+      error?: string;
+      needsUsername?: boolean;
+      gameId?: string;
+      gameType?: 'live' | 'daily';
+    };
     if (!res.ok || !data.pgn) {
-      throw new Error(data.error || 'Could not fetch game from that URL.');
+      throw new GameFetchError(data.error || 'Could not fetch game from that URL.', {
+        needsUsername: data.needsUsername,
+        gameId: data.gameId,
+        gameType: data.gameType,
+      });
     }
     return data;
   }
 
+  const trimmed = rawUrl.trim();
+  const extraUser = sanitizeUsername(username);
+
+  // Plain username shortcut on native mobile
+  if (trimmed && !trimmed.includes('/') && !trimmed.includes('.')) {
+    const user = sanitizeUsername(trimmed);
+    if (!user) {
+      throw new GameFetchError('Please enter a valid Chess.com/Lichess link or username.');
+    }
+    const result = await lookupNativeChessComByUsername(user);
+    if (!result || result.games.length === 0) {
+      throw new GameFetchError(`No public Chess.com games found for "${user}".`);
+    }
+    return { pgn: result.games[0].pgn, archiveGames: result.games };
+  }
+
+  const urlMatch = trimmed.match(
+    /(?:https?:\/\/)?(?:www\.|m\.|api\.)?(?:lichess\.org|chess\.com)\/[^\s<>"')]+/i,
+  );
+  const candidate = urlMatch ? urlMatch[0].replace(/[.,;!?]+$/, '') : trimmed;
+
   let parsed: URL;
   try {
-    const trimmed = rawUrl.trim();
-    parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
   } catch {
-    throw new Error('Please enter a valid Lichess or Chess.com game URL.');
+    throw new GameFetchError('Please enter a valid Lichess link, Chess.com link, or username.');
   }
 
   const host = parsed.hostname.toLowerCase();
   if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(host)) {
-    throw new Error('Please enter a valid Lichess or Chess.com game URL.');
+    throw new GameFetchError('Please enter a valid Lichess link, Chess.com link, or username.');
   }
 
   if (host === 'lichess.org' || host === 'www.lichess.org') {
+    const userMatch = parsed.pathname.match(/^\/@\/([a-zA-Z0-9_-]{2,40})(?:\/.*)?$/);
+    if (userMatch) {
+      const resp = await CapacitorHttp.get({
+        url: `https://lichess.org/api/games/user/${encodeURIComponent(userMatch[1])}?max=20&clocks=true&evals=true&opening=true`,
+        headers: { Accept: 'application/x-chess-pgn' },
+        responseType: 'text',
+      });
+      const games = typeof resp.data === 'string' ? splitMultiPgn(resp.data) : [];
+      if (games.length === 0) {
+        throw new GameFetchError(`No public Lichess games found for "${userMatch[1]}".`);
+      }
+      return { pgn: games[0].pgn, archiveGames: games };
+    }
+
     const match = parsed.pathname.match(
-      /^\/(?:game\/export\/)?([a-zA-Z0-9]{8,12})(?:\/(white|black))?\/?$/,
+      /^\/(?:game\/export\/|embed\/game\/)?([a-zA-Z0-9]{8,12})(?:\/(white|black))?\/?$/,
     );
     if (!match) {
-      throw new Error('Could not recognize a Lichess game ID from that URL.');
+      throw new GameFetchError('Could not recognize a Lichess game ID or player from that URL.');
     }
     const gameId = match[1].slice(0, 8);
     const resp = await CapacitorHttp.get({
-      url: `https://lichess.org/game/export/${encodeURIComponent(gameId)}?pgnInJson=false&clocks=true&evals=true`,
+      url: `https://lichess.org/game/export/${encodeURIComponent(gameId)}?pgnInJson=false&clocks=true&evals=true&opening=true`,
       headers: { Accept: 'application/x-chess-pgn' },
       responseType: 'text',
     });
     if (resp.status < 200 || resp.status >= 300 || typeof resp.data !== 'string' || !resp.data.trim()) {
-      throw new Error('Could not fetch that public Lichess game.');
+      throw new GameFetchError('Could not fetch that public Lichess game.');
     }
     return {
       pgn: resp.data,
@@ -428,7 +613,15 @@ export async function fetchGameFromPlatformUrl(rawUrl: string): Promise<FetchedG
       /^\/pub\/player\/([a-zA-Z0-9_-]{1,50})\/games\/(\d{4})\/(\d{2})\/?$/,
     );
     if (!archiveMatch) {
-      throw new Error('Expected https://api.chess.com/pub/player/{username}/games/{YYYY}/{MM}');
+      const userOnly = parsed.pathname.match(/^\/pub\/player\/([a-zA-Z0-9_-]{1,50})/i);
+      if (userOnly) {
+        const result = await lookupNativeChessComByUsername(userOnly[1].toLowerCase());
+        if (!result || result.games.length === 0) {
+          throw new GameFetchError('No public games found for that Chess.com player.');
+        }
+        return { pgn: result.games[0].pgn, archiveGames: result.games };
+      }
+      throw new GameFetchError('Expected https://api.chess.com/pub/player/{username}/games/{YYYY}/{MM}');
     }
     const [, user, year, month] = archiveMatch;
     const resp = await CapacitorHttp.get({
@@ -446,7 +639,7 @@ export async function fetchGameFromPlatformUrl(rawUrl: string): Promise<FetchedG
     };
     const games = (data?.games ?? [])
       .filter((g) => typeof g.pgn === 'string' && g.pgn.trim().length > 0)
-      .slice(-20)
+      .slice(-25)
       .reverse()
       .map((g) => ({
         url: g.url ?? '',
@@ -457,62 +650,100 @@ export async function fetchGameFromPlatformUrl(rawUrl: string): Promise<FetchedG
       }));
 
     if (games.length === 0) {
-      throw new Error('No PGN games found in that monthly archive.');
+      throw new GameFetchError('No PGN games found in that monthly archive.');
     }
     return { pgn: games[0].pgn, archiveGames: games };
   }
 
-  const gameMatch =
-    parsed.pathname.match(/^\/game\/(live|daily)\/(\d{4,18})\/?$/) ??
-    parsed.pathname.match(/^\/(live|daily)\/game\/(\d{4,18})\/?$/) ??
-    parsed.pathname.match(/^\/game\/(\d{4,18})\/?$/);
-
-  if (!gameMatch) {
-    throw new Error('Could not find a Chess.com game ID in that URL.');
+  // Chess.com profile / archive URL
+  const profileMatch =
+    parsed.pathname.match(/^\/member\/([a-zA-Z0-9_-]{2,40})(?:\/.*)?$/i) ??
+    parsed.pathname.match(/^\/games\/archive\/([a-zA-Z0-9_-]{2,40})(?:\/.*)?$/i);
+  if (profileMatch) {
+    const result = await lookupNativeChessComByUsername(profileMatch[1].toLowerCase());
+    if (!result || result.games.length === 0) {
+      throw new GameFetchError(`No public Chess.com games found for "${profileMatch[1]}".`);
+    }
+    return { pgn: result.games[0].pgn, archiveGames: result.games };
   }
 
-  const gameType = gameMatch.length === 3 ? gameMatch[1] : 'live';
-  const gameId = gameMatch.length === 3 ? gameMatch[2] : gameMatch[1];
-
-  const resp = await CapacitorHttp.get({
-    url: `https://www.chess.com/callback/${gameType}/game/${encodeURIComponent(gameId)}`,
-    headers: { Accept: 'application/json' },
-  });
-
-  if (resp.status < 200 || resp.status >= 300) {
-    throw new Error('Could not fetch that Chess.com game. Try pasting the PGN directly.');
+  const gameInfo = parseChessComGameUrl(parsed.pathname);
+  if (!gameInfo) {
+    throw new GameFetchError(
+      'Could not find a Chess.com game ID or username. Try a game link, profile link, or just type a username.',
+    );
   }
 
-  const payload = resp.data as {
-    game?: { pgn?: string; moveList?: string; pgnHeaders?: Record<string, string> };
-    players?: {
-      top?: { username?: string; color?: string };
-      bottom?: { username?: string; color?: string };
+  const lookupUser = extraUser || sanitizeUsername(parsed.searchParams.get('username') ?? undefined);
+  if (lookupUser) {
+    const result = await lookupNativeChessComByUsername(lookupUser, gameInfo.gameId);
+    if (result?.matched) {
+      return { pgn: result.matched.pgn, archiveGames: result.games };
+    }
+    if (result && result.games.length > 0) {
+      return {
+        pgn: result.games[0].pgn,
+        archiveGames: result.games,
+        notice: `Game #${gameInfo.gameId} wasn't in ${lookupUser}'s last 6 months — showing their recent games.`,
+      };
+    }
+    throw new GameFetchError(`No public games found for "${lookupUser}".`, {
+      needsUsername: true,
+      gameId: gameInfo.gameId,
+      gameType: gameInfo.gameType,
+    });
+  }
+
+  const typesToTry: Array<'live' | 'daily'> =
+    gameInfo.gameType === 'daily' ? ['daily', 'live'] : ['live', 'daily'];
+
+  for (const t of typesToTry) {
+    const resp = await CapacitorHttp.get({
+      url: `https://www.chess.com/callback/${t}/game/${encodeURIComponent(gameInfo.gameId)}`,
+      headers: { Accept: 'application/json' },
+    });
+
+    if (resp.status === 403 || resp.status === 429) {
+      break;
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      continue;
+    }
+
+    const payload = resp.data as {
+      game?: { pgn?: string; moveList?: string; pgnHeaders?: Record<string, string> };
+      players?: {
+        top?: { username?: string; color?: string };
+        bottom?: { username?: string; color?: string };
+      };
     };
-  };
 
-  if (payload?.game?.pgn) {
-    return { pgn: payload.game.pgn };
-  }
+    if (payload?.game?.pgn) {
+      return { pgn: payload.game.pgn };
+    }
 
-  if (payload?.game?.moveList) {
-    const headers = payload.game.pgnHeaders ?? {};
-    const chess = decodeTcnToMoves(payload.game.moveList, headers.FEN);
-    if (chess) {
-      const top = payload.players?.top;
-      const bottom = payload.players?.bottom;
-      const whiteName =
-        headers.White ?? (top?.color === 'white' ? top.username : bottom?.username) ?? 'White';
-      const blackName =
-        headers.Black ?? (top?.color === 'black' ? top.username : bottom?.username) ?? 'Black';
-      chess.setHeader('Event', headers.Event ?? 'Chess.com Game');
-      chess.setHeader('White', whiteName);
-      chess.setHeader('Black', blackName);
-      if (headers.Date) chess.setHeader('Date', headers.Date);
-      if (headers.Result) chess.setHeader('Result', headers.Result);
-      return { pgn: chess.pgn() };
+    if (payload?.game?.moveList) {
+      const headers = payload.game.pgnHeaders ?? {};
+      const chess = decodeTcnToMoves(payload.game.moveList, headers.FEN);
+      if (chess) {
+        const top = payload.players?.top;
+        const bottom = payload.players?.bottom;
+        const whiteName =
+          headers.White ?? (top?.color === 'white' ? top.username : bottom?.username) ?? 'White';
+        const blackName =
+          headers.Black ?? (top?.color === 'black' ? top.username : bottom?.username) ?? 'Black';
+        chess.setHeader('Event', headers.Event ?? 'Chess.com Game');
+        chess.setHeader('White', whiteName);
+        chess.setHeader('Black', blackName);
+        if (headers.Date) chess.setHeader('Date', headers.Date);
+        if (headers.Result) chess.setHeader('Result', headers.Result);
+        return { pgn: chess.pgn() };
+      }
     }
   }
 
-  throw new Error('Could not decode Chess.com game. Please paste the PGN directly.');
+  throw new GameFetchError(
+    `Chess.com blocked direct link lookup for game #${gameInfo.gameId}. Enter either player's Chess.com username below to load it from the official API!`,
+    { needsUsername: true, gameId: gameInfo.gameId, gameType: gameInfo.gameType },
+  );
 }
