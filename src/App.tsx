@@ -184,6 +184,8 @@ export default function App() {
 
   // Coach Review (Stockfish 19 WASM) state
   const coachAbortRef = useRef<AbortController | null>(null);
+  /** Overrides that existed before "Stamp onto Reel" replaced them, keyed by ply (undefined = none). */
+  const coachStampBackupRef = useRef<Record<number, MoveOverride | undefined>>({});
   const [coachReport, setCoachReport] = useState<CoachGameReport | null>(null);
   const [isCoachAnalyzing, setIsCoachAnalyzing] = useState(false);
   const [coachProgress, setCoachProgress] = useState<CoachAnalysisProgress | null>(null);
@@ -323,6 +325,7 @@ export default function App() {
       setPgnText(nextPgn);
       setBaseGame(game);
       setMoveOverrides({});
+      coachStampBackupRef.current = {};
       setCoachReport(null);
       setCoachProgress(null);
       setCoachError(null);
@@ -430,8 +433,11 @@ export default function App() {
         );
       }
     } finally {
-      setIsCoachAnalyzing(false);
-      coachAbortRef.current = null;
+      // A newer run may have replaced this controller; don't clobber its state.
+      if (coachAbortRef.current === controller) {
+        setIsCoachAnalyzing(false);
+        coachAbortRef.current = null;
+      }
     }
   };
 
@@ -447,6 +453,7 @@ export default function App() {
     if (!coachReport) return;
     hasUserInteractedRef.current = true;
     const stamped: Record<number, MoveOverride> = { ...moveOverrides };
+    const backup: Record<number, MoveOverride | undefined> = {};
     for (const m of baseGame.moves) {
       const a = coachReport.moves[m.ply];
       if (!a) continue;
@@ -457,6 +464,7 @@ export default function App() {
         a.classification === 'brilliant' ||
         a.classification === 'great'
       ) {
+        backup[m.ply] = moveOverrides[m.ply];
         stamped[m.ply] = {
           badge: a.badge ?? null,
           comment: a.shortCaption,
@@ -464,13 +472,27 @@ export default function App() {
         };
       }
     }
+    // Re-stamping must keep the ORIGINAL pre-coach overrides, not the previous stamp
+    coachStampBackupRef.current = { ...backup, ...coachStampBackupRef.current };
     setMoveOverrides(stamped);
     setCoachAppliedToReel(true);
     setSettings((prev) => ({ ...prev, showMoveBadges: true, showEvalBar: true }));
   };
 
   const handleClearCoachFromReel = () => {
-    setMoveOverrides({});
+    // Only undo what the Coach stamped; keep the user's own manual badges/comments/arrows.
+    const backup = coachStampBackupRef.current;
+    setMoveOverrides((prev) => {
+      const next = { ...prev };
+      for (const key of Object.keys(backup)) {
+        const ply = Number(key);
+        const original = backup[ply];
+        if (original === undefined) delete next[ply];
+        else next[ply] = original;
+      }
+      return next;
+    });
+    coachStampBackupRef.current = {};
     setCoachAppliedToReel(false);
   };
 

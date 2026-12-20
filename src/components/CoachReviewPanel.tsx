@@ -367,11 +367,11 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
           {/* Accuracy Summary */}
           <div className="grid grid-cols-2 gap-2.5">
             {([
-              { label: game.metadata.white, side: report.white, dot: 'bg-white border border-gray-400' },
-              { label: game.metadata.black, side: report.black, dot: 'bg-gray-900' },
+              { key: 'white', label: game.metadata.white, side: report.white, dot: 'bg-white border border-gray-400' },
+              { key: 'black', label: game.metadata.black, side: report.black, dot: 'bg-gray-900' },
             ] as const).map((entry) => (
               <div
-                key={entry.label}
+                key={entry.key}
                 className="rounded-xl border border-gray-200 bg-gray-50 p-2.5 space-y-1.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -384,8 +384,11 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                   <span className="text-xl font-extrabold font-mono tabular-nums text-gray-900">
                     {entry.side.accuracy.toFixed(1)}%
                   </span>
-                  <span className="text-[10px] font-semibold text-gray-500 whitespace-nowrap">
-                    ~{entry.side.estimatedElo} Elo
+                  <span
+                    className="text-[10px] font-semibold text-gray-500 whitespace-nowrap"
+                    title="Rough, for-fun estimate derived from this game's accuracy — not a real rating."
+                  >
+                    Est. ~{entry.side.estimatedElo} Elo
                   </span>
                 </div>
                 <div className="h-1.5 rounded-full bg-gray-200 overflow-hidden">
@@ -451,7 +454,24 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
               </div>
               <svg
                 viewBox="0 0 300 60"
-                className="w-full h-14 cursor-pointer"
+                className="w-full h-14 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded"
+                role="slider"
+                tabIndex={0}
+                aria-label="Advantage timeline. Use left and right arrow keys to move between moves."
+                aria-valuemin={1}
+                aria-valuemax={game.moves.length}
+                aria-valuenow={activePly ?? 0}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                  e.preventDefault();
+                  const curIdx = game.moves.findIndex((m) => m.ply === activePly);
+                  const nextIdx =
+                    e.key === 'ArrowRight'
+                      ? Math.min(game.moves.length - 1, curIdx + 1)
+                      : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+                  const target = game.moves[nextIdx];
+                  if (target) onJumpToPly(target.ply);
+                }}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));

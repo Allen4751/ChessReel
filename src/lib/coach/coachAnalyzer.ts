@@ -103,13 +103,21 @@ function countAttackedHighValueTargets(
     }
     const probe = new Chess(parts.join(' '));
     const enemyColor: PieceColor = attackerColor === 'w' ? 'b' : 'w';
+    const attackerPiece = probe.get(fromSquare as Parameters<Chess['get']>[0]);
+    const attackerValue = attackerPiece ? PIECE_VALUES[attackerPiece.type as PieceType] : 0;
     const targets: PieceType[] = [];
     const moves = probe.moves({ square: fromSquare as Parameters<Chess['moves']>[0]['square'], verbose: true });
     for (const m of moves) {
       if (m.captured) {
         const piece = probe.get(m.to as Parameters<Chess['get']>[0]);
         if (piece && piece.color === enemyColor && (piece.type === 'k' || piece.type === 'q' || piece.type === 'r' || piece.type === 'b' || piece.type === 'n')) {
-          targets.push(piece.type as PieceType);
+          // A real fork threatens something worth winning: the target must be worth more
+          // than the attacker, or be left without any defender.
+          const worthMore = PIECE_VALUES[piece.type as PieceType] > attackerValue;
+          const hanging = probe.attackers(m.to as Parameters<Chess['attackers']>[0], enemyColor).length === 0;
+          if (piece.type === 'k' || worthMore || hanging) {
+            targets.push(piece.type as PieceType);
+          }
         }
       }
     }
@@ -170,9 +178,12 @@ function detectMateOrMaterialBlunder(
 
   if (moverFoundMate && classification !== 'blunder' && classification !== 'mistake') {
     const n = Math.abs(mateAfterWhite!);
+    // Show the line that actually follows the move played (not the pre-move best line,
+    // which can start with a different move).
+    const mateLine = [move.san, ...refutationLineSan].slice(0, 4);
     return {
       headline: classification === 'brilliant' ? `Brilliant! Mate in ${n}` : `Forced Mate in ${n}`,
-      explanation: `${move.san} forces checkmate in ${n} move${n === 1 ? '' : 's'}${bestLineSan.length > 0 ? ` (${bestLineSan.slice(0, 3).join(' ')})` : ''}.`,
+      explanation: `${move.san} forces checkmate in ${n} move${n === 1 ? '' : 's'}${mateLine.length > 1 ? ` (${mateLine.join(' ')})` : ''}.`,
       shortCaption: `Forces mate in ${n}!`,
     };
   }
@@ -187,7 +198,11 @@ function detectMateOrMaterialBlunder(
     };
   }
 
-  if (hadForcedMate && !moverFoundMate && (classification === 'blunder' || classification === 'mistake')) {
+  if (
+    hadForcedMate &&
+    !moverFoundMate &&
+    (classification === 'blunder' || classification === 'mistake' || classification === 'inaccuracy')
+  ) {
     const n = Math.abs(mateBeforeWhite!);
     return {
       headline: `Missed Mate in ${n}`,
@@ -224,19 +239,30 @@ function detectMateOrMaterialBlunder(
   }
 
   if (classification === 'best') {
+    const isTopChoice = !bestMoveSan || bestMoveSan === move.san;
+    const winsPiece = move.isCapture && move.captured ? ` Wins a ${PIECE_NAMES[move.captured]}.` : '';
     return {
       headline: `Best Move · ${move.san}`,
-      explanation: `Matches Stockfish's #1 choice.${move.isCapture && move.captured ? ` Wins a ${PIECE_NAMES[move.captured]}.` : ''}`,
-      shortCaption: 'Engine #1 move',
+      explanation: isTopChoice
+        ? `Matches Stockfish's #1 choice.${winsPiece}`
+        : `Practically as strong as Stockfish's top pick, ${bestMoveSan}.${winsPiece}`,
+      shortCaption: isTopChoice ? 'Engine #1 move' : 'Top-tier move',
     };
   }
 
   if (classification === 'excellent' || classification === 'good') {
+    const moverCp = move.color === 'w' ? evalAfterWhiteCp : -evalAfterWhiteCp;
+    const situation =
+      moverCp <= -300
+        ? 'A resilient defensive try in a difficult position.'
+        : moverCp >= 300
+          ? 'Keeps your winning advantage under control.'
+          : 'Keeps the position healthy and balanced.';
     return {
       headline: classification === 'excellent' ? 'Excellent Move' : 'Good Move',
       explanation: bestMoveSan && bestMoveSan !== move.san
         ? `A solid move. Stockfish slightly preferred ${bestMoveSan}.`
-        : 'Keeps a strong, balanced position.',
+        : situation,
       shortCaption: classification === 'excellent' ? 'Strong move' : 'Solid move',
     };
   }
@@ -254,8 +280,15 @@ function detectMateOrMaterialBlunder(
         // Check if opponent forks king / queen / rook
         const forked = countAttackedHighValueTargets(testChess.fen(), refMove.to, refMove.color as PieceColor);
         const majorTargets = forked.filter((t) => t === 'k' || t === 'q' || t === 'r' || (t !== 'p' && PIECE_VALUES[t] >= 3));
-        if (majorTargets.length >= 2 && (majorTargets.includes('k') || majorTargets.includes('q') || majorTargets.includes('r'))) {
-          const uniqueNames = [...new Set(majorTargets.slice(0, 2).map((t) => PIECE_NAMES[t]))];
+        const givesCheck = testChess.inCheck();
+        const isRealFork =
+          (majorTargets.length >= 2 &&
+            (majorTargets.includes('k') || majorTargets.includes('q') || majorTargets.includes('r'))) ||
+          (givesCheck && majorTargets.length >= 1);
+        if (isRealFork) {
+          const names = majorTargets.slice(0, 2).map((t) => PIECE_NAMES[t]);
+          if (givesCheck) names.unshift('king');
+          const uniqueNames = [...new Set(names)].slice(0, 2);
           tacticReason = `It allows ${refMove.san}, forking your ${uniqueNames.join(' and ')}!`;
           shortReason = `Allows ${refMove.san} fork!`;
         } else if (refMove.captured) {
@@ -339,12 +372,14 @@ function classifyMove(
     Math.sign(mateAfterWhite) === moverSign &&
     Math.abs(mateAfterWhite) <= 10;
 
+  // Delivering mate is simply the best move — it isn't a "brilliancy" (that would inflate the
+  // Brilliant tally of every game that ends in checkmate).
   if (move.isCheckmate) {
-    return { classification: 'brilliant', badge: '!!' };
+    return { classification: 'best' };
   }
 
-  // Opening theory
-  if (hasOpeningMatch && move.ply <= 10 && winLoss <= 4.5 && !oppGetsMate) {
+  // Opening theory (only while the move is genuinely near-optimal)
+  if (hasOpeningMatch && move.ply <= 10 && winLoss <= 2.5 && !oppGetsMate) {
     return { classification: 'book' };
   }
 
@@ -352,8 +387,12 @@ function classifyMove(
   if (oppGetsMate && (mateBeforeWhite === undefined || Math.sign(mateBeforeWhite) !== -moverSign)) {
     return { classification: 'blunder', badge: '??' };
   }
-  if (hadForcedMate && !moverFoundMate && winLoss > 10) {
-    return { classification: 'blunder', badge: '??' };
+  if (hadForcedMate && !moverFoundMate) {
+    // Had a forced mate and let it slip. Big evaluation drops are blunders; otherwise still
+    // flag it as an inaccuracy instead of silently grading a missed mate as "Good".
+    if (winLoss > 10) return { classification: 'blunder', badge: '??' };
+    if (winLoss > 4.5) return { classification: 'mistake', badge: '?' };
+    return { classification: 'inaccuracy', badge: '?!' };
   }
 
   // Piece sacrifice that stays near top choice = Brilliant!
@@ -369,7 +408,8 @@ function classifyMove(
     !move.isCapture &&
     isSquareUndefended(move.fenAfter, move.to, move.color)
   );
-  if (droppedPiece && winLoss <= 3.0 && evalAfterMoverCp >= -20 && move.ply >= 6) {
+  // A sacrifice is only "brilliant" if you weren't already completely winning
+  if (droppedPiece && winLoss <= 3.0 && evalAfterMoverCp >= -20 && evalBeforeMoverCp < 600 && move.ply >= 6) {
     return { classification: 'brilliant', badge: '!!' };
   }
 
