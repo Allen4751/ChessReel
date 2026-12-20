@@ -39,7 +39,24 @@ npm start
 
 ### Android APK via GitHub Actions
 
-Pushing to `main` (or triggering **Build Android APK** from the GitHub **Actions** tab) compiles `ChessReel.apk` using Capacitor 8, JDK 21, and Gradle, then attaches `ChessReel.apk` to both the workflow artifacts and the `latest` GitHub Release for direct download on an Android phone.
+Pushing to `main` (or triggering **Build Android APK** from the GitHub **Actions** tab on `main`) builds a signed `ChessReel.apk` using Capacitor 8, JDK 21, and Gradle, then attaches it to both the workflow artifacts and the `latest` GitHub Release. Pull requests and non-main manual runs build a debug APK for testing.
+
+Main-branch builds require a persistent signing key configured once in the repository's **Settings → Secrets and variables → Actions**. Generate a key and keep a secure backup:
+
+```bash
+keytool -genkeypair -v -keystore chessreel-release.jks -storetype JKS \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias chessreel
+base64 -w 0 chessreel-release.jks
+```
+
+Add these repository secrets (use the generated base64 output for the first value):
+
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS` (the alias above, e.g. `chessreel`)
+- `ANDROID_KEY_PASSWORD`
+
+Keep the keystore and passwords private and backed up. Losing or replacing this key prevents Android from installing future builds over existing installs signed with it. Builds published before this persistent key was configured used temporary CI debug keys, so those installs must be uninstalled once before installing the first persistently signed APK.
 
 ### Environment Variables
 
