@@ -15,6 +15,8 @@ const MATE_CP = 10000;
 
 function parseInfoLine(line: string): Partial<EngineEvaluation> | null {
   if (!line.startsWith('info ') || !line.includes(' score ')) return null;
+  // Bound scores are partial aspiration-window results, not real evaluations — ignore them
+  if (/\s(lowerbound|upperbound)\b/.test(line)) return null;
   // Only accept primary line (MultiPV 1 or omitted)
   const mpvMatch = line.match(/\bmultipv\s+(\d+)/);
   if (mpvMatch && mpvMatch[1] !== '1') return null;
@@ -131,6 +133,38 @@ export class StockfishRunner {
     }
   }
 
+  /**
+   * Stops any in-flight search and waits until the engine has flushed its output.
+   * Without this, the trailing `bestmove` of a cancelled/timed-out search can arrive
+   * during the NEXT search and resolve it instantly with an empty evaluation.
+   */
+  private syncEngine(): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (this.messageHandler === drain) this.messageHandler = null;
+        resolve();
+      }, 1500);
+      const drain = (line: string) => {
+        if (line === 'readyok') {
+          window.clearTimeout(timer);
+          if (this.messageHandler === drain) this.messageHandler = null;
+          resolve();
+        }
+      };
+      this.messageHandler = drain;
+      try {
+        worker.postMessage('stop');
+        worker.postMessage('isready');
+      } catch {
+        window.clearTimeout(timer);
+        this.messageHandler = null;
+        resolve();
+      }
+    });
+  }
+
   async evaluateFen(
     fen: string,
     depth: number,
@@ -145,6 +179,12 @@ export class StockfishRunner {
     if (!worker) {
       throw new Error('Stockfish worker is unavailable.');
     }
+
+    if (options?.signal?.aborted) {
+      throw new DOMException('Analysis aborted', 'AbortError');
+    }
+
+    await this.syncEngine();
 
     if (options?.signal?.aborted) {
       throw new DOMException('Analysis aborted', 'AbortError');
@@ -185,7 +225,7 @@ export class StockfishRunner {
         reject(new DOMException('Analysis aborted', 'AbortError'));
       };
 
-      const maxMs = Math.max(2500, options?.moveTimeMs ?? depth * 450);
+      const maxMs = Math.max(1200, options?.moveTimeMs ?? depth * 450);
       const timeoutId = window.setTimeout(() => {
         try {
           worker.postMessage('stop');
@@ -193,7 +233,7 @@ export class StockfishRunner {
           // ignore
         }
         // Give Stockfish a short moment to emit bestmove after stop, then settle
-        window.setTimeout(() => finish(best), 250);
+        window.setTimeout(() => finish(best), 600);
       }, maxMs);
 
       const handleLine = (line: string) => {

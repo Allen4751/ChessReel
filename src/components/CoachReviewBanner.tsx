@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -195,6 +195,12 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
 }) => {
   const activePillRef = useRef<HTMLButtonElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  // Collapse the explanation again whenever the coach moves on to another move
+  useEffect(() => {
+    setExpanded(false);
+  }, [activeMove?.ply]);
 
   // Smoothly auto-scroll the horizontal move strip so the active move stays centered
   useEffect(() => {
@@ -324,13 +330,37 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
             )}
           </div>
 
-          <p className="text-[11px] leading-snug text-gray-800 mt-0.5 line-clamp-2">
-            {analysis
+          {(() => {
+            const bodyText = analysis
               ? analysis.explanation
               : fallback
                 ? fallback.explanation
-                : 'Tap Next below to step through the game while Coach calls out moves, mistakes, and better ideas.'}
-          </p>
+                : 'Tap Next below to step through the game while Coach calls out moves, mistakes, and better ideas.';
+            // ~2 lines on a phone; longer coaching text used to be cut off with no way to read it
+            const isLong = bodyText.length > 110;
+            return (
+              <>
+                <p
+                  aria-live="polite"
+                  className={`text-[11px] leading-snug text-gray-800 mt-0.5 ${
+                    expanded ? '' : 'line-clamp-2'
+                  }`}
+                >
+                  {bodyText}
+                </p>
+                {isLong && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((v) => !v)}
+                    aria-expanded={expanded}
+                    className="mt-0.5 text-[10px] font-semibold text-emerald-800 underline underline-offset-2 cursor-pointer"
+                  >
+                    {expanded ? 'Show less' : 'Read more'}
+                  </button>
+                )}
+              </>
+            );
+          })()}
 
           {!report && (
             <div className="mt-1">

@@ -116,6 +116,8 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   const currentTimeRef = useRef(0);
   currentTimeRef.current = currentTimeMs;
   const lastFiredCueIndexRef = useRef<number>(-1);
+  /** Token of the last external jump request we acted on, so re-renders never replay it. */
+  const handledJumpTokenRef = useRef<number | null>(null);
   const lastScrubMoveIdxRef = useRef<number>(-1);
   const [stageFitSize, setStageFitSize] = useState<{ w: number; h: number } | null>(null);
 
@@ -448,8 +450,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   // Sync external Coach jump requests (key moments, eval graph taps)
   useEffect(() => {
     if (!jumpRequest) return;
+    // jumpToMoveIndex's identity changes whenever sound/voice/timeline settings change; without
+    // this guard every such change re-ran the old request and yanked the playhead back.
+    if (handledJumpTokenRef.current === jumpRequest.token) return;
     const idx = timeline.activeMoves.findIndex((m) => m.ply === jumpRequest.ply);
     if (idx >= 0) {
+      handledJumpTokenRef.current = jumpRequest.token;
       jumpToMoveIndex(idx, true);
     }
   }, [jumpRequest, timeline.activeMoves, jumpToMoveIndex]);
