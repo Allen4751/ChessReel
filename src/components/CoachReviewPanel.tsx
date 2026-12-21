@@ -1,30 +1,32 @@
 import React from 'react';
 import {
-  AlertTriangle,
-  Award,
-  BookOpen,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Film,
   GraduationCap,
   Loader2,
   RotateCcw,
   Sparkles,
-  Star,
-  ThumbsUp,
   X,
-  XCircle,
 } from 'lucide-react';
 import type {
   CoachClassification,
   CoachGameReport,
+  GamePhase,
   ParsedGame,
 } from '../lib/chess/types';
-import type {
-  CoachAnalysisProgress,
-  CoachDepthPreset,
+import {
+  cpToWinChance,
+  type CoachAnalysisProgress,
+  type CoachDepthPreset,
 } from '../lib/coach/coachAnalyzer';
+import {
+  CLASSIFICATION_ORDER,
+  CLASSIFICATION_STYLE,
+} from '../lib/coach/classificationStyle';
+import { ClassificationBadge } from './ClassificationBadge';
 
 interface CoachReviewPanelProps {
   game: ParsedGame;
@@ -45,107 +47,18 @@ interface CoachReviewPanelProps {
   compact?: boolean;
 }
 
-const CLASS_META: Record<
-  CoachClassification,
-  {
-    label: string;
-    symbol: string;
-    bg: string;
-    text: string;
-    border: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }
-> = {
-  brilliant: {
-    label: 'Brilliant',
-    symbol: '!!',
-    bg: 'bg-cyan-50',
-    text: 'text-cyan-800',
-    border: 'border-cyan-300',
-    icon: Sparkles,
-  },
-  great: {
-    label: 'Great',
-    symbol: '!',
-    bg: 'bg-blue-50',
-    text: 'text-blue-800',
-    border: 'border-blue-300',
-    icon: Award,
-  },
-  best: {
-    label: 'Best',
-    symbol: '★',
-    bg: 'bg-emerald-50',
-    text: 'text-emerald-800',
-    border: 'border-emerald-300',
-    icon: Star,
-  },
-  excellent: {
-    label: 'Excellent',
-    symbol: '✓',
-    bg: 'bg-emerald-50/70',
-    text: 'text-emerald-700',
-    border: 'border-emerald-200',
-    icon: ThumbsUp,
-  },
-  good: {
-    label: 'Good',
-    symbol: '○',
-    bg: 'bg-gray-50',
-    text: 'text-gray-700',
-    border: 'border-gray-200',
-    icon: CheckCircle2,
-  },
-  book: {
-    label: 'Book',
-    symbol: 'B',
-    bg: 'bg-amber-50/70',
-    text: 'text-amber-800',
-    border: 'border-amber-200',
-    icon: BookOpen,
-  },
-  inaccuracy: {
-    label: 'Inaccuracy',
-    symbol: '?!',
-    bg: 'bg-amber-50',
-    text: 'text-amber-900',
-    border: 'border-amber-300',
-    icon: AlertTriangle,
-  },
-  mistake: {
-    label: 'Mistake',
-    symbol: '?',
-    bg: 'bg-orange-50',
-    text: 'text-orange-900',
-    border: 'border-orange-300',
-    icon: AlertTriangle,
-  },
-  blunder: {
-    label: 'Blunder',
-    symbol: '??',
-    bg: 'bg-red-50',
-    text: 'text-red-900',
-    border: 'border-red-300',
-    icon: XCircle,
-  },
+const PHASE_LABEL: Record<GamePhase, string> = {
+  opening: 'Opening',
+  middlegame: 'Middlegame',
+  endgame: 'Endgame',
 };
 
-const TALLY_ORDER: CoachClassification[] = [
-  'brilliant',
-  'great',
-  'best',
-  'inaccuracy',
-  'mistake',
-  'blunder',
-];
-
-function evalToGraphY(cp: number, mate?: number): number {
-  if (mate !== undefined) {
-    return mate > 0 ? 4 : 56;
-  }
-  const clamped = Math.max(-900, Math.min(900, cp));
-  const norm = clamped / 900; // -1..1
-  return 30 - norm * 25;
+/** Colours a 0..100 accuracy the way Chess.com tints its phase chips. */
+function accuracyTint(acc: number): { bg: string; fg: string } {
+  const cls: CoachClassification =
+    acc >= 90 ? 'best' : acc >= 78 ? 'excellent' : acc >= 62 ? 'good' : acc >= 48 ? 'inaccuracy' : 'mistake';
+  const s = CLASSIFICATION_STYLE[cls];
+  return { bg: s.tint, fg: s.ink };
 }
 
 function formatEvalShort(cp: number, mate?: number): string {
@@ -154,6 +67,15 @@ function formatEvalShort(cp: number, mate?: number): string {
   if (Math.abs(p) < 0.1) return '0.0';
   return `${p > 0 ? '+' : ''}${p.toFixed(1)}`;
 }
+
+/** White's share of the advantage bar, 0..100 (mate = full bar for the side that mates). */
+function whiteShare(cp: number, mate?: number): number {
+  if (mate !== undefined) return mate > 0 ? 100 : 0;
+  return cpToWinChance(cp);
+}
+
+const GRAPH_W = 300;
+const GRAPH_H = 64;
 
 export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
   game,
@@ -196,24 +118,32 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
     }
   };
 
-  // Build SVG points for the interactive eval graph
+  const stepMove = (direction: -1 | 1) => {
+    if (game.moves.length === 0) return;
+    const curIdx = game.moves.findIndex((m) => m.ply === activePly);
+    const nextIdx =
+      curIdx < 0
+        ? direction === 1
+          ? 0
+          : game.moves.length - 1
+        : Math.max(0, Math.min(game.moves.length - 1, curIdx + direction));
+    onJumpToPly(game.moves[nextIdx].ply);
+  };
+
+  // Advantage graph: white fills from the bottom up to the win-chance curve (like Chess.com)
   const graphPoints = report
     ? game.moves.map((m, idx) => {
         const analysis = report.moves[m.ply];
-        const x =
-          game.moves.length <= 1
-            ? 50
-            : (idx / (game.moves.length - 1)) * 300;
-        const y = analysis
-          ? evalToGraphY(analysis.evalAfterCp, analysis.mateAfter)
-          : 30;
+        const x = game.moves.length <= 1 ? GRAPH_W / 2 : (idx / (game.moves.length - 1)) * GRAPH_W;
+        const share = analysis ? whiteShare(analysis.evalAfterCp, analysis.mateAfter) : 50;
+        const y = GRAPH_H - (share / 100) * GRAPH_H;
         return { ply: m.ply, x, y, classification: analysis?.classification };
       })
     : [];
 
   const areaPath =
     graphPoints.length > 1
-      ? `M 0 30 ${graphPoints.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')} L ${graphPoints[graphPoints.length - 1].x.toFixed(1)} 30 Z`
+      ? `M 0 ${GRAPH_H} ${graphPoints.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')} L ${graphPoints[graphPoints.length - 1].x.toFixed(1)} ${GRAPH_H} Z`
       : '';
 
   const linePath =
@@ -223,22 +153,21 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
           .join(' ')
       : '';
 
+  const opening = game.metadata.opening;
+  const eco = game.metadata.eco;
+
   return (
     <div className={compact ? 'space-y-3' : 'bg-white border border-gray-200 rounded-xl p-5 space-y-4'}>
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#81B64C] text-white flex items-center justify-center shrink-0">
             <GraduationCap className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold text-gray-900 truncate">
-              Coach Game Review
-            </h2>
+            <h2 className="text-sm sm:text-base font-bold text-gray-900 truncate">Game Review</h2>
             <p className="text-[11px] text-gray-500 truncate">
-              {report
-                ? report.engineName
-                : 'Stockfish 19 · Runs offline on your device'}
+              {report ? report.engineName : 'Stockfish 19 · Runs offline on your device'}
             </p>
           </div>
         </div>
@@ -265,8 +194,8 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
 
       {/* Primary Action / Progress */}
       {isAnalyzing ? (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-900">
+        <div className="rounded-xl border border-[#81B64C]/40 bg-[#EEF6E4] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#3B5A1A]">
             <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               {progress?.phase === 'loading-engine'
@@ -275,20 +204,20 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
             </span>
             <span className="font-mono tabular-nums shrink-0">{pct}%</span>
           </div>
-          <div className="h-2 rounded-full bg-emerald-200 overflow-hidden">
+          <div className="h-2 rounded-full bg-[#CFE3B5] overflow-hidden">
             <div
-              className="h-full bg-emerald-700 transition-all duration-150"
+              className="h-full bg-[#81B64C] transition-all duration-150"
               style={{ width: `${Math.max(4, pct)}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-emerald-800">
+          <div className="flex items-center justify-between text-[11px] text-[#3B5A1A]">
             <span className="tabular-nums">
               {progress ? `${progress.completedPlies}/${progress.totalPlies} moves` : ''}
             </span>
             <button
               type="button"
               onClick={onCancelReview}
-              className="inline-flex items-center gap-1 font-semibold text-emerald-900 hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
             >
               <X className="w-3 h-3" />
               Cancel
@@ -300,17 +229,17 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
           <button
             type="button"
             onClick={onRunReview}
-            className="flex-1 min-h-[42px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-emerald-800 active:scale-[0.99] transition cursor-pointer whitespace-nowrap"
+            className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#81B64C] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-[0_3px_0_#5C8A32] hover:bg-[#76A843] active:translate-y-[2px] active:shadow-[0_1px_0_#5C8A32] transition cursor-pointer whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4" />
-            {report ? 'Re-Run Coach Review' : 'Analyze Game with Coach'}
+            {report ? 'Re-Run Game Review' : 'Start Game Review'}
           </button>
 
           {report && (
             <button
               type="button"
               onClick={coachAppliedToReel ? onClearFromReel : onApplyToReel}
-              className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 border transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 border transition cursor-pointer whitespace-nowrap ${
                 coachAppliedToReel
                   ? 'bg-gray-100 text-gray-800 border-gray-300 hover:bg-gray-200'
                   : 'bg-gray-900 text-white border-gray-900 hover:bg-gray-800'
@@ -333,9 +262,9 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
             <button
               type="button"
               onClick={onStartGuidedReview}
-              className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-2 hover:bg-emerald-100 active:scale-[0.99] transition cursor-pointer whitespace-nowrap"
+              className="w-full min-h-[42px] px-4 rounded-xl bg-[#EEF6E4] border border-[#81B64C]/50 text-[#3B5A1A] text-xs font-bold inline-flex items-center justify-center gap-2 hover:bg-[#E3F0D1] active:scale-[0.99] transition cursor-pointer whitespace-nowrap"
             >
-              <GraduationCap className="w-4 h-4 text-emerald-700" />
+              <GraduationCap className="w-4 h-4" />
               Open Guided Review (Talking Coach)
             </button>
           )}
@@ -352,87 +281,133 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
       )}
 
       {!report && !isAnalyzing && (
-        <p className="text-xs text-gray-500 leading-relaxed">
-          Get Chess.com-style move grades (<span className="font-mono font-semibold text-cyan-700">!!</span>{' '}
-          <span className="font-mono font-semibold text-blue-700">!</span>{' '}
-          <span className="font-mono font-semibold text-amber-700">?!</span>{' '}
-          <span className="font-mono font-semibold text-orange-700">?</span>{' '}
-          <span className="font-mono font-semibold text-red-700">??</span>), accuracy scores, best-move arrows, and plain-English explanations of why mistakes happened. You can stamp them straight into your exported video reel.
-        </p>
+        <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {(['brilliant', 'great', 'best', 'inaccuracy', 'mistake', 'miss', 'blunder'] as CoachClassification[]).map(
+              (cls) => (
+                <span
+                  key={cls}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700"
+                >
+                  <ClassificationBadge cls={cls} size={16} />
+                  {CLASSIFICATION_STYLE[cls].label}
+                </span>
+              ),
+            )}
+          </div>
+          <p className="text-xs text-gray-600 leading-relaxed">
+            Get a Chess.com-style Game Review: accuracy for both sides, estimated game rating, opening /
+            middlegame / endgame breakdown, graded moves, best-move arrows and plain-English explanations
+            of every mistake. Stamp the highlights straight into your exported video reel.
+          </p>
+        </div>
       )}
 
       {/* Report Contents */}
       {report && (
         <div className="space-y-3">
-          {/* Accuracy Summary */}
-          <div className="grid grid-cols-2 gap-2.5">
-            {([
-              { key: 'white', label: game.metadata.white, side: report.white, dot: 'bg-white border border-gray-400' },
-              { key: 'black', label: game.metadata.black, side: report.black, dot: 'bg-gray-900' },
-            ] as const).map((entry) => (
-              <div
-                key={entry.key}
-                className="rounded-xl border border-gray-200 bg-gray-50 p-2.5 space-y-1.5"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className={`w-2.5 h-2.5 rounded-xs shrink-0 ${entry.dot}`} />
-                  <span className="text-[11px] font-semibold text-gray-700 truncate">
-                    {entry.label}
-                  </span>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-xl font-extrabold font-mono tabular-nums text-gray-900">
-                    {entry.side.accuracy.toFixed(1)}%
-                  </span>
-                  <span
-                    className="text-[10px] font-semibold text-gray-500 whitespace-nowrap"
+          {report.isFallback && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 leading-relaxed"
+            >
+              Stockfish couldn't start on this device, so this review used a basic material count
+              instead. It can miss tactics — treat the grades, accuracy and ratings as rough. Try
+              again after reloading the app.
+            </div>
+          )}
+
+          {/* Summary card */}
+          <div className="rounded-xl border border-gray-200 overflow-hidden">
+            {(opening || eco) && (
+              <div className="px-3 py-2 bg-[#F6EFE7] border-b border-[#E7D9C6] text-[11px] font-semibold text-[#5E4630] truncate">
+                {eco ? `${eco} · ` : ''}
+                {opening ?? 'Unknown opening'}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-px bg-gray-200">
+              {([
+                {
+                  key: 'white',
+                  name: game.metadata.white,
+                  rating: game.metadata.whiteElo,
+                  side: report.white,
+                  boxBg: 'bg-white',
+                  boxFg: 'text-gray-900',
+                  dot: 'bg-white border border-gray-400',
+                },
+                {
+                  key: 'black',
+                  name: game.metadata.black,
+                  rating: game.metadata.blackElo,
+                  side: report.black,
+                  boxBg: 'bg-[#262522]',
+                  boxFg: 'text-white',
+                  dot: 'bg-[#262522]',
+                },
+              ] as const).map((entry) => (
+                <div key={entry.key} className="bg-gray-50 p-2.5 space-y-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`w-3 h-3 rounded-xs shrink-0 ${entry.dot}`} />
+                    <span className="text-[12px] font-bold text-gray-800 truncate">{entry.name}</span>
+                    {entry.rating && (
+                      <span className="text-[10px] text-gray-500 shrink-0">({entry.rating})</span>
+                    )}
+                  </div>
+                  <div className={`rounded-lg border border-gray-300 px-2 py-2 text-center ${entry.boxBg}`}>
+                    <div className={`text-2xl font-extrabold font-mono tabular-nums leading-none ${entry.boxFg}`}>
+                      {entry.side.accuracy.toFixed(1)}
+                    </div>
+                    <div
+                      className={`mt-1 text-[10px] font-semibold uppercase tracking-wide ${
+                        entry.key === 'black' ? 'text-gray-300' : 'text-gray-500'
+                      }`}
+                    >
+                      Accuracy
+                    </div>
+                  </div>
+                  <div
+                    className="flex items-center justify-between text-[11px]"
                     title="Rough, for-fun estimate derived from this game's accuracy — not a real rating."
                   >
-                    Est. ~{entry.side.estimatedElo} Elo
-                  </span>
+                    <span className="font-semibold text-gray-500">Game rating</span>
+                    <span className="font-mono tabular-nums font-bold text-gray-900">
+                      ~{entry.side.estimatedElo}
+                    </span>
+                  </div>
                 </div>
-                <div className="h-1.5 rounded-full bg-gray-200 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-600 rounded-full"
-                    style={{ width: `${Math.min(100, entry.side.accuracy)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Classification Tally */}
-          <div className="rounded-xl border border-gray-200 overflow-hidden">
-            <div className="grid grid-cols-[1fr_44px_44px] bg-gray-50 px-3 py-1.5 text-[10px] font-semibold text-gray-500 uppercase tracking-wide border-b border-gray-200">
-              <span>Move Type</span>
-              <span className="text-center">W</span>
-              <span className="text-center">B</span>
+              ))}
             </div>
-            <div className="divide-y divide-gray-100">
-              {TALLY_ORDER.map((cls) => {
-                const meta = CLASS_META[cls];
+
+            {/* Classification table */}
+            <div className="divide-y divide-gray-100 bg-white">
+              {CLASSIFICATION_ORDER.map((cls) => {
+                const style = CLASSIFICATION_STYLE[cls];
                 const wCount = report.white.counts[cls];
                 const bCount = report.black.counts[cls];
-                if (wCount === 0 && bCount === 0 && (cls === 'brilliant' || cls === 'great')) {
-                  return null;
-                }
+                const dim = wCount === 0 && bCount === 0;
                 return (
                   <div
                     key={cls}
-                    className="grid grid-cols-[1fr_44px_44px] items-center px-3 py-1.5 text-xs"
+                    className={`grid grid-cols-[1fr_52px_52px] items-center px-3 py-1.5 text-xs ${
+                      dim ? 'opacity-45' : ''
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-2 font-medium text-gray-800">
-                      <span
-                        className={`inline-flex items-center justify-center w-6 h-5 rounded text-[10px] font-mono font-bold border ${meta.bg} ${meta.text} ${meta.border}`}
-                      >
-                        {meta.symbol}
-                      </span>
-                      {meta.label}
+                    <span className="inline-flex items-center gap-2 font-semibold" style={{ color: style.ink }}>
+                      <ClassificationBadge cls={cls} size={18} />
+                      {style.label}
                     </span>
-                    <span className="text-center font-mono tabular-nums font-semibold text-gray-900">
+                    <span
+                      className="text-center font-mono tabular-nums font-bold"
+                      style={{ color: wCount > 0 ? style.ink : '#9CA3AF' }}
+                    >
                       {wCount}
                     </span>
-                    <span className="text-center font-mono tabular-nums font-semibold text-gray-900">
+                    <span
+                      className="text-center font-mono tabular-nums font-bold"
+                      style={{ color: bCount > 0 ? style.ink : '#9CA3AF' }}
+                    >
                       {bCount}
                     </span>
                   </div>
@@ -441,9 +416,55 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
             </div>
           </div>
 
-          {/* Interactive Eval Swing Graph */}
+          {/* Game phases */}
+          {report.phases && report.phases.length > 0 && (
+            <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
+              <div className="grid grid-cols-[1fr_64px_64px] px-3 py-1.5 bg-gray-50 text-[10px] font-semibold text-gray-500 uppercase tracking-wide border-b border-gray-200">
+                <span>Game phases</span>
+                <span className="text-center">White</span>
+                <span className="text-center">Black</span>
+              </div>
+              <div className="divide-y divide-gray-100">
+                {report.phases.map((ph) => (
+                  <div
+                    key={ph.phase}
+                    className="grid grid-cols-[1fr_64px_64px] items-center px-3 py-1.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onJumpToPly(ph.startPly)}
+                      className="text-left font-semibold text-gray-800 hover:underline cursor-pointer"
+                    >
+                      {PHASE_LABEL[ph.phase]}
+                    </button>
+                    {([ph.white, ph.black] as const).map((acc, i) => {
+                      if (acc === null) {
+                        return (
+                          <span key={i} className="text-center text-gray-300">
+                            —
+                          </span>
+                        );
+                      }
+                      const tint = accuracyTint(acc);
+                      return (
+                        <span
+                          key={i}
+                          className="mx-auto min-w-[48px] text-center rounded-md px-1.5 py-0.5 font-mono tabular-nums font-bold"
+                          style={{ background: tint.bg, color: tint.fg }}
+                        >
+                          {acc.toFixed(0)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Interactive Advantage Graph */}
           {graphPoints.length > 1 && (
-            <div className="rounded-xl border border-gray-200 bg-gray-900 p-2.5 space-y-1">
+            <div className="rounded-xl border border-gray-200 bg-[#262522] p-2.5 space-y-1">
               <div className="flex items-center justify-between text-[10px] font-medium text-gray-300 px-0.5">
                 <span>Advantage Timeline (tap to jump)</span>
                 {currentAnalysis && (
@@ -453,8 +474,8 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                 )}
               </div>
               <svg
-                viewBox="0 0 300 60"
-                className="w-full h-14 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded"
+                viewBox={`0 0 ${GRAPH_W} ${GRAPH_H}`}
+                className="w-full h-16 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81B64C] rounded"
                 role="slider"
                 tabIndex={0}
                 aria-label="Advantage timeline. Use left and right arrow keys to move between moves."
@@ -464,13 +485,7 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                 onKeyDown={(e) => {
                   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
                   e.preventDefault();
-                  const curIdx = game.moves.findIndex((m) => m.ply === activePly);
-                  const nextIdx =
-                    e.key === 'ArrowRight'
-                      ? Math.min(game.moves.length - 1, curIdx + 1)
-                      : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
-                  const target = game.moves[nextIdx];
-                  if (target) onJumpToPly(target.ply);
+                  stepMove(e.key === 'ArrowRight' ? 1 : -1);
                 }}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -480,32 +495,50 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                   if (target) onJumpToPly(target.ply);
                 }}
               >
-                <line x1="0" y1="30" x2="300" y2="30" stroke="#4B5563" strokeDasharray="3 3" strokeWidth="1" />
-                <path d={areaPath} fill="rgba(255,255,255,0.22)" />
-                <path d={linePath} fill="none" stroke="#F8FAFC" strokeWidth="1.6" />
+                <path d={areaPath} fill="#F5F4F0" />
+                <path d={linePath} fill="none" stroke="#FFFFFF" strokeWidth="1.2" opacity="0.85" />
+                <line
+                  x1="0"
+                  y1={GRAPH_H / 2}
+                  x2={GRAPH_W}
+                  y2={GRAPH_H / 2}
+                  stroke="#81B64C"
+                  strokeOpacity="0.55"
+                  strokeDasharray="3 3"
+                  strokeWidth="1"
+                />
+                {activePly !== null &&
+                  graphPoints
+                    .filter((pt) => pt.ply === activePly)
+                    .map((pt) => (
+                      <line
+                        key="cursor"
+                        x1={pt.x}
+                        y1={0}
+                        x2={pt.x}
+                        y2={GRAPH_H}
+                        stroke="#81B64C"
+                        strokeWidth="1.2"
+                      />
+                    ))}
                 {graphPoints.map((pt) => {
-                  const isBlunder = pt.classification === 'blunder';
-                  const isMistake = pt.classification === 'mistake';
-                  const isBrilliant = pt.classification === 'brilliant';
-                  if (!isBlunder && !isMistake && !isBrilliant && pt.ply !== activePly) {
-                    return null;
-                  }
-                  const color = isBlunder
-                    ? '#EF4444'
-                    : isMistake
-                      ? '#F97316'
-                      : isBrilliant
-                        ? '#06B6D4'
-                        : '#10B981';
+                  const cls = pt.classification;
+                  const notable =
+                    cls === 'blunder' ||
+                    cls === 'mistake' ||
+                    cls === 'miss' ||
+                    cls === 'brilliant';
+                  if (!notable && pt.ply !== activePly) return null;
+                  const color = cls ? CLASSIFICATION_STYLE[cls].color : '#81B64C';
                   return (
                     <circle
                       key={pt.ply}
                       cx={pt.x}
                       cy={pt.y}
-                      r={pt.ply === activePly ? 4.2 : 2.6}
+                      r={pt.ply === activePly ? 4.4 : 2.8}
                       fill={color}
-                      stroke="#111827"
-                      strokeWidth="1"
+                      stroke="#262522"
+                      strokeWidth="1.2"
                     />
                   );
                 })}
@@ -513,50 +546,81 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
             </div>
           )}
 
-          {/* Active Move Coach Explanation Card */}
-          <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-2 shadow-xs">
+          {/* Active Move Coach Card */}
+          <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-2.5 shadow-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
                 Coach Feedback
               </span>
-              {report.keyMomentPlies.length > 0 && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleStepKeyMoment(-1)}
-                    aria-label="Previous key moment"
-                    className="p-1 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStepKeyMoment(1)}
-                    aria-label="Next key moment"
-                    className="px-2 py-1 rounded-md bg-gray-100 text-[11px] font-semibold text-gray-800 hover:bg-gray-200 inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    Key Move
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => stepMove(-1)}
+                  aria-label="Previous move"
+                  className="p-1.5 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepMove(1)}
+                  aria-label="Next move"
+                  className="p-1.5 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                {report.keyMomentPlies.length > 0 && (
+                  <>
+                    <span className="w-px h-5 bg-gray-200 mx-0.5" />
+                    <button
+                      type="button"
+                      onClick={() => handleStepKeyMoment(-1)}
+                      aria-label="Previous key moment"
+                      className="p-1.5 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
+                    >
+                      <ChevronsLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStepKeyMoment(1)}
+                      aria-label="Next key moment"
+                      className="px-2 py-1.5 rounded-md bg-gray-100 text-[11px] font-semibold text-gray-800 hover:bg-gray-200 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      Key move
+                      <ChevronsRight className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {currentAnalysis && currentMove ? (
               (() => {
-                const meta = CLASS_META[currentAnalysis.classification];
-                const Icon = meta.icon;
+                const style = CLASSIFICATION_STYLE[currentAnalysis.classification];
+                const showBest =
+                  currentAnalysis.bestMoveSan &&
+                  currentAnalysis.bestMoveSan !== currentAnalysis.playedSan;
                 return (
                   <div className="space-y-2">
-                    <div className={`rounded-lg border px-2.5 py-2 flex items-start gap-2.5 ${meta.bg} ${meta.border}`}>
-                      <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${meta.text}`} />
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={`text-xs font-bold ${meta.text}`}>
-                            {currentMove.moveNumber}
-                            {currentMove.color === 'w' ? '.' : '...'} {currentAnalysis.headline}
+                    <div
+                      className="rounded-lg px-3 py-2.5 flex items-start gap-3"
+                      style={{ background: style.tint, border: `1px solid ${style.color}55` }}
+                    >
+                      <ClassificationBadge
+                        cls={currentAnalysis.classification}
+                        size={30}
+                        className="shrink-0 mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[13px] font-extrabold leading-snug" style={{ color: style.ink }}>
+                            <span className="font-mono font-semibold opacity-70">
+                              {currentMove.moveNumber}
+                              {currentMove.color === 'w' ? '.' : '...'}{' '}
+                            </span>
+                            {currentAnalysis.headline}
                           </span>
-                          <span className="text-[11px] font-mono tabular-nums font-semibold text-gray-700 shrink-0">
+                          <span className="text-[11px] font-mono tabular-nums font-bold text-gray-800 shrink-0 rounded bg-white/80 px-1.5 py-0.5">
                             {formatEvalShort(currentAnalysis.evalAfterCp, currentAnalysis.mateAfter)}
                           </span>
                         </div>
@@ -566,26 +630,21 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                       </div>
                     </div>
 
-                    {currentAnalysis.bestMoveSan &&
-                      currentAnalysis.bestMoveSan !== currentAnalysis.playedSan && (
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] bg-gray-50 rounded-lg px-2.5 py-1.5 border border-gray-200">
-                          <span className="text-gray-500">Played:</span>
-                          <span className="font-mono font-semibold text-gray-900">
-                            {currentAnalysis.playedSan}
-                          </span>
-                          <span className="text-gray-300">·</span>
-                          <span className="text-emerald-700 font-semibold">Best:</span>
-                          <span className="font-mono font-bold text-emerald-800">
-                            {currentAnalysis.bestLineSan.slice(0, 4).join(' ')}
-                          </span>
-                        </div>
-                      )}
+                    {showBest && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] bg-[#EEF6E4] rounded-lg px-2.5 py-1.5 border border-[#81B64C]/40">
+                        <ClassificationBadge cls="best" size={16} />
+                        <span className="font-semibold text-[#3B5A1A]">Best was</span>
+                        <span className="font-mono font-bold text-[#3B5A1A]">
+                          {currentAnalysis.bestLineSan.slice(0, 4).join(' ')}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })()
             ) : (
               <p className="text-xs text-gray-500">
-                Scrub the board or tap any Key Moment below to see Coach feedback on why a move worked or failed.
+                Scrub the board, tap the timeline, or hit Key move to hear why a move worked or failed.
               </p>
             )}
           </div>
@@ -601,20 +660,25 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
                   const move = game.moves.find((m) => m.ply === ply);
                   const a = report.moves[ply];
                   if (!move || !a) return null;
-                  const meta = CLASS_META[a.classification];
+                  const style = CLASSIFICATION_STYLE[a.classification];
                   const isActive = activePly === ply;
                   return (
                     <button
                       key={ply}
                       type="button"
                       onClick={() => onJumpToPly(ply)}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-all ${
+                      style={
                         isActive
-                          ? 'ring-2 ring-emerald-700 border-emerald-700 bg-white text-gray-900'
-                          : `${meta.bg} ${meta.border} ${meta.text} hover:brightness-95`
+                          ? undefined
+                          : { background: style.tint, borderColor: `${style.color}88`, color: style.ink }
+                      }
+                      className={`min-h-[32px] pl-1.5 pr-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                        isActive
+                          ? 'ring-2 ring-[#81B64C] border-[#81B64C] bg-white text-gray-900'
+                          : 'hover:brightness-95'
                       }`}
                     >
-                      <span>{meta.symbol}</span>
+                      <ClassificationBadge cls={a.classification} size={16} />
                       <span>
                         {move.moveNumber}
                         {move.color === 'w' ? '.' : '..'}

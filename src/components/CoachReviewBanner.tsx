@@ -1,23 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Award,
-  BookOpen,
-  CheckCircle2,
-  GraduationCap,
-  Loader2,
-  Sparkles,
-  Star,
-  ThumbsUp,
-  Volume2,
-  VolumeX,
-  XCircle,
-} from 'lucide-react';
-import type {
-  CoachClassification,
-  CoachGameReport,
-  ParsedMove,
-} from '../lib/chess/types';
+import { GraduationCap, Loader2, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import type { CoachGameReport, ParsedMove } from '../lib/chess/types';
+import { CLASSIFICATION_STYLE } from '../lib/coach/classificationStyle';
+import { ClassificationBadge } from './ClassificationBadge';
 
 interface CoachReviewBannerProps {
   moves: ParsedMove[];
@@ -30,97 +15,6 @@ interface CoachReviewBannerProps {
   onReplaySpeech: () => void;
   onSelectPly: (ply: number | null) => void;
   onRunCoach: () => void;
-}
-
-const BADGE_STYLE: Record<
-  CoachClassification,
-  { symbol: string; label: string; pill: string; bubble: string; text: string }
-> = {
-  brilliant: {
-    symbol: '!!',
-    label: 'Brilliant',
-    pill: 'bg-cyan-500 text-white border-cyan-600',
-    bubble: 'bg-cyan-50 border-cyan-200',
-    text: 'text-cyan-900',
-  },
-  great: {
-    symbol: '!',
-    label: 'Great',
-    pill: 'bg-blue-500 text-white border-blue-600',
-    bubble: 'bg-blue-50 border-blue-200',
-    text: 'text-blue-900',
-  },
-  best: {
-    symbol: '★',
-    label: 'Best',
-    pill: 'bg-emerald-600 text-white border-emerald-700',
-    bubble: 'bg-emerald-50 border-emerald-200',
-    text: 'text-emerald-900',
-  },
-  excellent: {
-    symbol: '✓',
-    label: 'Excellent',
-    pill: 'bg-emerald-500 text-white border-emerald-600',
-    bubble: 'bg-emerald-50/70 border-emerald-200',
-    text: 'text-emerald-900',
-  },
-  good: {
-    symbol: '○',
-    label: 'Good',
-    pill: 'bg-gray-500 text-white border-gray-600',
-    bubble: 'bg-gray-50 border-gray-200',
-    text: 'text-gray-800',
-  },
-  book: {
-    symbol: 'B',
-    label: 'Book',
-    pill: 'bg-amber-600 text-white border-amber-700',
-    bubble: 'bg-amber-50/80 border-amber-200',
-    text: 'text-amber-900',
-  },
-  inaccuracy: {
-    symbol: '?!',
-    label: 'Inaccuracy',
-    pill: 'bg-amber-500 text-white border-amber-600',
-    bubble: 'bg-amber-50 border-amber-300',
-    text: 'text-amber-950',
-  },
-  mistake: {
-    symbol: '?',
-    label: 'Mistake',
-    pill: 'bg-orange-500 text-white border-orange-600',
-    bubble: 'bg-orange-50 border-orange-300',
-    text: 'text-orange-950',
-  },
-  blunder: {
-    symbol: '??',
-    label: 'Blunder',
-    pill: 'bg-red-600 text-white border-red-700',
-    bubble: 'bg-red-50 border-red-300',
-    text: 'text-red-950',
-  },
-};
-
-function ClassIcon({ cls, className }: { cls: CoachClassification; className?: string }) {
-  switch (cls) {
-    case 'brilliant':
-      return <Sparkles className={className} />;
-    case 'great':
-      return <Award className={className} />;
-    case 'best':
-      return <Star className={className} />;
-    case 'excellent':
-      return <ThumbsUp className={className} />;
-    case 'book':
-      return <BookOpen className={className} />;
-    case 'inaccuracy':
-    case 'mistake':
-      return <AlertTriangle className={className} />;
-    case 'blunder':
-      return <XCircle className={className} />;
-    default:
-      return <CheckCircle2 className={className} />;
-  }
 }
 
 export function describeQuickMove(move: ParsedMove): { headline: string; explanation: string } {
@@ -212,7 +106,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
   }, [activeMove?.ply]);
 
   const analysis = activeMove && report ? report.moves[activeMove.ply] ?? null : null;
-  const style = analysis ? BADGE_STYLE[analysis.classification] : null;
+  const style = analysis ? CLASSIFICATION_STYLE[analysis.classification] : null;
   const fallback = activeMove ? describeQuickMove(activeMove) : null;
 
   return (
@@ -239,14 +133,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
         {moves.map((m) => {
           const isActive = activeMove?.ply === m.ply;
           const mAnalysis = report?.moves[m.ply];
-          const mStyle = mAnalysis ? BADGE_STYLE[mAnalysis.classification] : null;
-          const showDot =
-            mAnalysis &&
-            (mAnalysis.classification === 'blunder' ||
-              mAnalysis.classification === 'mistake' ||
-              mAnalysis.classification === 'inaccuracy' ||
-              mAnalysis.classification === 'brilliant' ||
-              mAnalysis.classification === 'great');
+          const mStyle = mAnalysis ? CLASSIFICATION_STYLE[mAnalysis.classification] : null;
 
           return (
             <button
@@ -254,12 +141,11 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
               ref={isActive ? activePillRef : undefined}
               type="button"
               onClick={() => onSelectPly(m.ply)}
-              className={`shrink-0 min-h-[28px] px-2 rounded-lg text-[11px] font-mono font-semibold border inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+              aria-label={`${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san}${mStyle ? `, ${mStyle.label}` : ''}`}
+              className={`shrink-0 min-h-[30px] px-1.5 rounded-lg text-[11px] font-mono font-semibold border inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
                 isActive
-                  ? 'bg-gray-900 text-white border-gray-900 shadow-xs'
-                  : mStyle && showDot
-                    ? `${mStyle.bubble} ${mStyle.text}`
-                    : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
+                  ? 'bg-[#262522] text-white border-[#262522] shadow-xs'
+                  : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
               }`}
             >
               {m.color === 'w' && (
@@ -268,13 +154,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
                 </span>
               )}
               <span>{m.san}</span>
-              {mStyle && showDot && (
-                <span
-                  className={`inline-flex items-center justify-center px-1 rounded text-[9px] font-bold leading-4 ${mStyle.pill}`}
-                >
-                  {mStyle.symbol}
-                </span>
-              )}
+              {mAnalysis && <ClassificationBadge cls={mAnalysis.classification} size={15} />}
             </button>
           );
         })}
@@ -283,8 +163,9 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
       {/* 2. Chess.com-style Coach Speech Bubble */}
       <div
         className={`rounded-xl border px-2.5 py-2 flex items-start gap-2.5 transition-colors ${
-          style ? style.bubble : 'bg-gray-50 border-gray-200'
+          style ? '' : 'bg-gray-50 border-gray-200'
         }`}
+        style={style ? { background: style.tint, borderColor: `${style.color}66` } : undefined}
       >
         <button
           type="button"
@@ -293,8 +174,8 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
           title="Tap to hear Coach explain"
           className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95 ${
             isSpeaking
-              ? 'bg-emerald-700 text-white ring-4 ring-emerald-200'
-              : 'bg-emerald-700 text-white'
+              ? 'bg-[#81B64C] text-white ring-4 ring-[#CFE3B5]'
+              : 'bg-[#81B64C] text-white'
           }`}
         >
           <GraduationCap className="w-4 h-4" />
@@ -303,19 +184,17 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 flex-wrap">
             {analysis && style ? (
-              <span
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${style.pill}`}
-              >
-                <ClassIcon cls={analysis.classification} className="w-3 h-3" />
-                {style.label}
-              </span>
+              <ClassificationBadge cls={analysis.classification} size={20} />
             ) : (
-              <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-[#3B5A1A]">
                 Coach
               </span>
             )}
 
-            <span className={`text-xs font-bold truncate ${style ? style.text : 'text-gray-900'}`}>
+            <span
+              className="text-xs font-extrabold truncate"
+              style={{ color: style ? style.ink : '#111827' }}
+            >
               {analysis
                 ? analysis.headline
                 : fallback
@@ -324,7 +203,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
             </span>
 
             {analysis && (
-              <span className="ml-auto text-[11px] font-mono tabular-nums font-bold text-gray-700 shrink-0">
+              <span className="ml-auto text-[11px] font-mono tabular-nums font-bold text-gray-700 shrink-0 rounded bg-white/70 px-1.5">
                 {formatEvalChip(analysis.evalAfterCp, analysis.mateAfter)}
               </span>
             )}
