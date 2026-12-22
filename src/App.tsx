@@ -812,7 +812,7 @@ export default function App() {
             </div>
 
             {/* Right Column: Customize & Export MP4 */}
-            <div className="lg:col-span-4">
+            <div className="lg:col-span-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
               <CustomizePanel
                 settings={settings}
                 excitingCount={effectiveGame.excitingMovePlies.length}

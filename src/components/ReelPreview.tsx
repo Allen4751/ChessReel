@@ -122,7 +122,22 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
   const [stageFitSize, setStageFitSize] = useState<{ w: number; h: number } | null>(null);
 
   // Coach voice state
-  const [coachVoiceEnabled, setCoachVoiceEnabled] = useState(true);
+  // Spoken coaching is opt-in: it never starts by itself unless the user turned it on before.
+  const [coachVoiceEnabled, setCoachVoiceEnabledState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('chessreel.coachVoice') === 'on';
+    } catch {
+      return false;
+    }
+  });
+  const setCoachVoiceEnabled = useCallback((value: boolean) => {
+    setCoachVoiceEnabledState(value);
+    try {
+      window.localStorage.setItem('chessreel.coachVoice', value ? 'on' : 'off');
+    } catch {
+      // storage unavailable: choice just lasts for this session
+    }
+  }, []);
   const [isCoachSpeaking, setIsCoachSpeaking] = useState(false);
 
   // Preview creator helpers
@@ -384,6 +399,40 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     );
   }, [resolution, game, timeline, frameState, settings, pieces, logoImage, reviewMode, coachReport]);
 
+  useEffect(() => {
+    if (!reviewMode || !coachVoiceEnabled) {
+      void stopCoachSpeech();
+      setIsCoachSpeaking(false);
+    }
+  }, [reviewMode, coachVoiceEnabled]);
+
+  useEffect(() => {
+    const silence = () => {
+      void stopCoachSpeech();
+      setIsCoachSpeaking(false);
+    };
+    const onVisibility = () => {
+      if (document.hidden) silence();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', silence);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', silence);
+      void stopCoachSpeech();
+    };
+  }, []);
+
+  // The main speaker button is a master mute: it also silences the coach immediately.
+  const handleMasterSound = useCallback(() => {
+    if (settings.soundEnabled) {
+      void stopCoachSpeech();
+      setIsCoachSpeaking(false);
+      setCoachVoiceEnabled(false);
+    }
+    onToggleSound();
+  }, [settings.soundEnabled, onToggleSound, setCoachVoiceEnabled]);
+
   const speakMoveNow = useCallback(
     (move: ParsedMove | null, force = false) => {
       if (!force && (!coachVoiceEnabled || !reviewMode)) return;
@@ -535,7 +584,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
         onToggleOrientation();
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
-        onToggleSound();
+        handleMasterSound();
       } else if (e.key === 'Escape' && isFullscreen) {
         e.preventDefault();
         setIsFullscreen(false);
@@ -551,7 +600,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     jumpToMoveIndex,
     timeline.activeMoves.length,
     onToggleOrientation,
-    onToggleSound,
+    handleMasterSound,
     isFullscreen,
   ]);
 
@@ -1178,11 +1227,12 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
             voiceEnabled={coachVoiceEnabled}
             isSpeaking={isCoachSpeaking}
             onToggleVoice={() => {
-              setCoachVoiceEnabled((prev) => {
-                const next = !prev;
-                if (!next) void stopCoachSpeech();
-                return next;
-              });
+              const next = !coachVoiceEnabled;
+              if (!next) {
+                void stopCoachSpeech();
+                setIsCoachSpeaking(false);
+              }
+              setCoachVoiceEnabled(next);
             }}
             onReplaySpeech={() => speakMoveNow(activeMove, true)}
             onSelectPly={(ply) => {
@@ -1245,7 +1295,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onToggleSound}
+                onClick={handleMasterSound}
                 aria-label={settings.soundEnabled ? 'Mute sound' : 'Unmute sound'}
                 className="min-w-[38px] min-h-[38px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-white border border-gray-200 text-gray-700 active:bg-gray-100 cursor-pointer"
               >
@@ -1395,7 +1445,7 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
 
           <button
             type="button"
-            onClick={onToggleSound}
+            onClick={handleMasterSound}
             aria-label={settings.soundEnabled ? 'Mute preview sound' : 'Unmute preview sound'}
             title="Mute / Unmute audio (Shortcut: M)"
             className="p-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer shrink-0"
@@ -1431,12 +1481,13 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
               voiceEnabled={coachVoiceEnabled}
               isSpeaking={isCoachSpeaking}
               onToggleVoice={() => {
-                setCoachVoiceEnabled((prev) => {
-                  const next = !prev;
-                  if (!next) void stopCoachSpeech();
-                  return next;
-                });
-              }}
+              const next = !coachVoiceEnabled;
+              if (!next) {
+                void stopCoachSpeech();
+                setIsCoachSpeaking(false);
+              }
+              setCoachVoiceEnabled(next);
+            }}
               onReplaySpeech={() => speakMoveNow(activeMove, true)}
               onSelectPly={(ply) => {
                 if (ply === null) {
