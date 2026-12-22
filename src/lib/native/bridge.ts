@@ -324,8 +324,16 @@ export class GameFetchError extends Error {
  * cryptic "Unexpected token" errors when a site answers with an HTML challenge page. We always ask for
  * raw text and parse it ourselves, so a bad response becomes a normal "not available" result.
  */
-async function httpGetText(url: string): Promise<{ status: number; data: string }> {
+async function httpGetText(
+  url: string,
+  soft = false,
+): Promise<{ status: number; data: string }> {
   try {
+    if (!isNativeApp()) {
+      // Browsers: Lichess and api.chess.com allow cross-origin reads; others may fail with a CORS error.
+      const resp = await fetch(url, { headers: { Accept: '*/*' } });
+      return { status: resp.status, data: await resp.text() };
+    }
     const resp = await CapacitorHttp.get({
       url,
       headers: { Accept: '*/*' },
@@ -334,14 +342,15 @@ async function httpGetText(url: string): Promise<{ status: number; data: string 
     const data = typeof resp.data === 'string' ? resp.data : resp.data == null ? '' : JSON.stringify(resp.data);
     return { status: resp.status, data };
   } catch {
+    if (soft) return { status: 0, data: '' };
     throw new GameFetchError(
       'Could not reach the game server. Check your connection and try again, or paste the PGN instead.',
     );
   }
 }
 
-async function httpGetJson(url: string): Promise<{ status: number; data: unknown }> {
-  const { status, data } = await httpGetText(url);
+async function httpGetJson(url: string, soft = false): Promise<{ status: number; data: unknown }> {
+  const { status, data } = await httpGetText(url, soft);
   const trimmed = data.trim();
   if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return { status, data: null };
   try {
@@ -545,17 +554,23 @@ export async function fetchGameFromPlatformUrl(
   username?: string,
 ): Promise<FetchedGameResult> {
   if (!isNativeApp()) {
-    let res: Response;
+    let res: Response | null = null;
+    let rawBody = '';
     try {
       res = await fetch('/api/fetch-game', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: rawUrl, username }),
       });
+      rawBody = await res.text();
     } catch {
-      throw new GameFetchError('Could not reach the game importer. Check your connection and try again.');
+      res = null;
     }
-    const rawBody = await res.text();
+    // Static hosting has no /api route (it answers with the app's HTML page): import straight from the browser.
+    const looksLikeJson = rawBody.trim().startsWith('{');
+    if (!res || !looksLikeJson) {
+      return fetchGameClientSide(rawUrl, username);
+    }
     let data: FetchedGameResult & {
       error?: string;
       needsUsername?: boolean;
@@ -565,9 +580,7 @@ export async function fetchGameFromPlatformUrl(
     try {
       data = JSON.parse(rawBody);
     } catch {
-      throw new GameFetchError(
-        "The link importer isn't available here (the server sent back a web page, not game data). Paste the PGN text instead, or use the Android app.",
-      );
+      return fetchGameClientSide(rawUrl, username);
     }
     if (!res.ok || !data.pgn) {
       throw new GameFetchError(data.error || 'Could not fetch game from that URL.', {
@@ -579,6 +592,14 @@ export async function fetchGameFromPlatformUrl(
     return data;
   }
 
+  return fetchGameClientSide(rawUrl, username);
+}
+
+/** Imports a game by talking to Lichess / Chess.com directly (native HTTP in the app, browser fetch on the web). */
+async function fetchGameClientSide(
+  rawUrl: string,
+  username?: string,
+): Promise<FetchedGameResult> {
   const trimmed = rawUrl.trim();
   const extraUser = sanitizeUsername(username);
 
@@ -727,9 +748,9 @@ export async function fetchGameFromPlatformUrl(
     gameInfo.gameType === 'daily' ? ['daily', 'live'] : ['live', 'daily'];
 
   for (const t of typesToTry) {
-    const resp = await httpGetJson(`https://www.chess.com/callback/${t}/game/${encodeURIComponent(gameInfo.gameId)}`);
+    const resp = await httpGetJson(`https://www.chess.com/callback/${t}/game/${encodeURIComponent(gameInfo.gameId)}`, true);
 
-    if (resp.status === 403 || resp.status === 429) {
+    if (resp.status === 0 || resp.status === 403 || resp.status === 429) {
       break;
     }
     if (resp.status < 200 || resp.status >= 300) {
