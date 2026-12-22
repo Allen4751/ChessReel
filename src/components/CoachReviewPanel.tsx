@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,6 +26,7 @@ import {
   CLASSIFICATION_ORDER,
   CLASSIFICATION_STYLE,
 } from '../lib/coach/classificationStyle';
+import { GameReviewScreen } from './GameReviewScreen';
 import { ClassificationBadge } from './ClassificationBadge';
 
 interface CoachReviewPanelProps {
@@ -153,11 +154,31 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
           .join(' ')
       : '';
 
+  const [reviewScreenOpen, setReviewScreenOpen] = useState(false);
+  const wasAnalyzingRef = useRef(isAnalyzing);
+  useEffect(() => {
+    // Open the full-screen review automatically when a fresh analysis finishes
+    if (wasAnalyzingRef.current && !isAnalyzing && report && !report.isFallback) {
+      setReviewScreenOpen(true);
+    }
+    wasAnalyzingRef.current = isAnalyzing;
+  }, [isAnalyzing, report]);
+
   const opening = game.metadata.opening;
   const eco = game.metadata.eco;
 
   return (
     <div className={compact ? 'space-y-3' : 'bg-white border border-gray-200 rounded-xl p-5 space-y-4'}>
+      {reviewScreenOpen && report && (
+        <GameReviewScreen
+          game={game}
+          report={report}
+          onClose={() => setReviewScreenOpen(false)}
+          onPlyChange={(p) => {
+            if (p > 0) onJumpToPly(p);
+          }}
+        />
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -301,6 +322,17 @@ export const CoachReviewPanel: React.FC<CoachReviewPanelProps> = ({
             of every mistake. Stamp the highlights straight into your exported video reel.
           </p>
         </div>
+      )}
+
+      {report && !isAnalyzing && (
+        <button
+          type="button"
+          onClick={() => setReviewScreenOpen(true)}
+          className="w-full min-h-[52px] rounded-xl bg-[#262421] text-white text-base font-extrabold inline-flex items-center justify-center gap-2 shadow-[0_3px_0_#000] active:translate-y-[2px] active:shadow-[0_1px_0_#000] transition cursor-pointer"
+        >
+          <GraduationCap className="w-5 h-5 text-[#81B64C]" />
+          Open Game Review
+        </button>
       )}
 
       {/* Report Contents */}
