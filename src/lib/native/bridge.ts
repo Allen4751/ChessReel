@@ -32,9 +32,9 @@ export function getAppPlatform(): 'ios' | 'android' | 'web' {
 export async function initNativeShell(): Promise<void> {
   if (!isNativeApp()) return;
   try {
-    await StatusBar.setStyle({ style: Style.Light });
+    await StatusBar.setStyle({ style: Style.Dark });
     if (getAppPlatform() === 'android') {
-      await StatusBar.setBackgroundColor({ color: '#ffffff' });
+      await StatusBar.setBackgroundColor({ color: '#262421' });
     }
   } catch {
     // Ignore on platforms where StatusBar API is unavailable
@@ -318,6 +318,39 @@ export class GameFetchError extends Error {
   }
 }
 
+
+/**
+ * Native HTTP helpers. CapacitorHttp tries to JSON-parse any response that claims to be JSON and throws
+ * cryptic "Unexpected token" errors when a site answers with an HTML challenge page. We always ask for
+ * raw text and parse it ourselves, so a bad response becomes a normal "not available" result.
+ */
+async function httpGetText(url: string): Promise<{ status: number; data: string }> {
+  try {
+    const resp = await CapacitorHttp.get({
+      url,
+      headers: { Accept: '*/*' },
+      responseType: 'text',
+    });
+    const data = typeof resp.data === 'string' ? resp.data : resp.data == null ? '' : JSON.stringify(resp.data);
+    return { status: resp.status, data };
+  } catch {
+    throw new GameFetchError(
+      'Could not reach the game server. Check your connection and try again, or paste the PGN instead.',
+    );
+  }
+}
+
+async function httpGetJson(url: string): Promise<{ status: number; data: unknown }> {
+  const { status, data } = await httpGetText(url);
+  const trimmed = data.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return { status, data: null };
+  try {
+    return { status, data: JSON.parse(trimmed) as unknown };
+  } catch {
+    return { status, data: null };
+  }
+}
+
 const ALLOWED_HOSTS = new Set([
   'lichess.org',
   'www.lichess.org',
@@ -441,10 +474,7 @@ async function lookupNativeChessComByUsername(
   games: NonNullable<FetchedGameResult['archiveGames']>;
   matched?: NonNullable<FetchedGameResult['archiveGames']>[number];
 } | null> {
-  const archResp = await CapacitorHttp.get({
-    url: `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`,
-    headers: { Accept: 'application/json' },
-  });
+  const archResp = await httpGetJson(`https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`);
   if (archResp.status < 200 || archResp.status >= 300) return null;
   const archiveUrls = Array.isArray((archResp.data as { archives?: string[] })?.archives)
     ? ((archResp.data as { archives: string[] }).archives)
@@ -457,10 +487,7 @@ async function lookupNativeChessComByUsername(
   let latestGames: NonNullable<FetchedGameResult['archiveGames']> = [];
 
   for (const monthUrl of monthsToCheck) {
-    const resp = await CapacitorHttp.get({
-      url: monthUrl,
-      headers: { Accept: 'application/json' },
-    });
+    const resp = await httpGetJson(monthUrl);
     if (resp.status < 200 || resp.status >= 300) continue;
     const rawList =
       ((resp.data as {
@@ -518,17 +545,30 @@ export async function fetchGameFromPlatformUrl(
   username?: string,
 ): Promise<FetchedGameResult> {
   if (!isNativeApp()) {
-    const res = await fetch('/api/fetch-game', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: rawUrl, username }),
-    });
-    const data = (await res.json()) as FetchedGameResult & {
+    let res: Response;
+    try {
+      res = await fetch('/api/fetch-game', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: rawUrl, username }),
+      });
+    } catch {
+      throw new GameFetchError('Could not reach the game importer. Check your connection and try again.');
+    }
+    const rawBody = await res.text();
+    let data: FetchedGameResult & {
       error?: string;
       needsUsername?: boolean;
       gameId?: string;
       gameType?: 'live' | 'daily';
     };
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      throw new GameFetchError(
+        "The link importer isn't available here (the server sent back a web page, not game data). Paste the PGN text instead, or use the Android app.",
+      );
+    }
     if (!res.ok || !data.pgn) {
       throw new GameFetchError(data.error || 'Could not fetch game from that URL.', {
         needsUsername: data.needsUsername,
@@ -575,11 +615,7 @@ export async function fetchGameFromPlatformUrl(
   if (host === 'lichess.org' || host === 'www.lichess.org') {
     const userMatch = parsed.pathname.match(/^\/@\/([a-zA-Z0-9_-]{2,40})(?:\/.*)?$/);
     if (userMatch) {
-      const resp = await CapacitorHttp.get({
-        url: `https://lichess.org/api/games/user/${encodeURIComponent(userMatch[1])}?max=20&clocks=true&evals=true&opening=true`,
-        headers: { Accept: 'application/x-chess-pgn' },
-        responseType: 'text',
-      });
+      const resp = await httpGetText(`https://lichess.org/api/games/user/${encodeURIComponent(userMatch[1])}?max=20&clocks=true&evals=true&opening=true`);
       const games = typeof resp.data === 'string' ? splitMultiPgn(resp.data) : [];
       if (games.length === 0) {
         throw new GameFetchError(`No public Lichess games found for "${userMatch[1]}".`);
@@ -594,11 +630,7 @@ export async function fetchGameFromPlatformUrl(
       throw new GameFetchError('Could not recognize a Lichess game ID or player from that URL.');
     }
     const gameId = match[1].slice(0, 8);
-    const resp = await CapacitorHttp.get({
-      url: `https://lichess.org/game/export/${encodeURIComponent(gameId)}?pgnInJson=false&clocks=true&evals=true&opening=true`,
-      headers: { Accept: 'application/x-chess-pgn' },
-      responseType: 'text',
-    });
+    const resp = await httpGetText(`https://lichess.org/game/export/${encodeURIComponent(gameId)}?pgnInJson=false&clocks=true&evals=true&opening=true`);
     if (resp.status < 200 || resp.status >= 300 || typeof resp.data !== 'string' || !resp.data.trim()) {
       throw new GameFetchError('Could not fetch that public Lichess game.');
     }
@@ -624,10 +656,7 @@ export async function fetchGameFromPlatformUrl(
       throw new GameFetchError('Expected https://api.chess.com/pub/player/{username}/games/{YYYY}/{MM}');
     }
     const [, user, year, month] = archiveMatch;
-    const resp = await CapacitorHttp.get({
-      url: `https://api.chess.com/pub/player/${encodeURIComponent(user)}/games/${year}/${month}`,
-      headers: { Accept: 'application/json' },
-    });
+    const resp = await httpGetJson(`https://api.chess.com/pub/player/${encodeURIComponent(user)}/games/${year}/${month}`);
     const data = resp.data as {
       games?: Array<{
         url?: string;
@@ -698,10 +727,7 @@ export async function fetchGameFromPlatformUrl(
     gameInfo.gameType === 'daily' ? ['daily', 'live'] : ['live', 'daily'];
 
   for (const t of typesToTry) {
-    const resp = await CapacitorHttp.get({
-      url: `https://www.chess.com/callback/${t}/game/${encodeURIComponent(gameInfo.gameId)}`,
-      headers: { Accept: 'application/json' },
-    });
+    const resp = await httpGetJson(`https://www.chess.com/callback/${t}/game/${encodeURIComponent(gameInfo.gameId)}`);
 
     if (resp.status === 403 || resp.status === 429) {
       break;

@@ -58,6 +58,25 @@ const PHASE_LABEL: Record<string, string> = {
   endgame: 'Endgame',
 };
 
+/** Landscape phones, tablets and desktops get a two-column layout (board left, coach + controls right). */
+function useWideLayout(): boolean {
+  const query = '(min-aspect-ratio: 6/5) and (min-width: 640px)';
+  const [wide, setWide] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(query);
+    const onChange = () => setWide(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return wide;
+}
+
 export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
   game,
   report,
@@ -69,6 +88,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
   const [flipped, setFlipped] = useState(false);
   const [showBest, setShowBest] = useState(false);
   const [voiceOn, setVoiceOn] = useState(false);
+  const wide = useWideLayout();
   const total = game.moves.length;
   const moveListRef = useRef<HTMLDivElement>(null);
 
@@ -180,7 +200,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
           </button>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-4 pb-28 space-y-4">
+        <div className="flex-1 overflow-y-auto pb-28"><div className="px-4 space-y-4 max-w-xl mx-auto w-full">
           {/* Coach intro */}
           <div className="flex items-start gap-3">
             <div
@@ -297,6 +317,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
             </div>
           )}
         </div>
+        </div>
 
         <div
           className="absolute bottom-0 inset-x-0 px-4 pt-3 pb-5"
@@ -305,7 +326,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
           <button
             type="button"
             onClick={() => startReview(0)}
-            className="w-full h-14 rounded-xl text-xl font-extrabold text-white cursor-pointer active:translate-y-px"
+            className="block mx-auto w-full max-w-xl h-14 rounded-xl text-xl font-extrabold text-white cursor-pointer active:translate-y-px"
             style={{ background: GREEN, boxShadow: '0 4px 0 #5D8A33' }}
           >
             Start Review
@@ -375,8 +396,16 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
         </button>
       </header>
 
+      <div
+        className="flex-1 min-h-0 grid"
+        style={
+          wide
+            ? { gridTemplateColumns: '1fr minmax(320px, 400px)', gridTemplateRows: 'auto minmax(0,1fr) auto', columnGap: 20, padding: '0 20px 12px', maxWidth: 1100, width: '100%', margin: '0 auto' }
+            : { gridTemplateColumns: '1fr', gridTemplateRows: 'auto minmax(0,1fr) auto auto' }
+        }
+      >
       {/* Coach card */}
-      <div className="px-3 shrink-0">
+      <div className="px-3 shrink-0" style={wide ? { gridColumn: 2, gridRow: 1, padding: 0 } : undefined}>
         <div className="flex items-start gap-2.5">
           <div
             className="w-12 h-12 rounded-full flex items-center justify-center shrink-0"
@@ -414,8 +443,14 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
       </div>
 
       {/* Board area */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-2 py-2">
-        <div style={{ width: 'min(100%, calc(100dvh - 330px))' }} className="min-w-[260px]">
+      <div
+        className="min-h-0 flex flex-col items-center justify-center px-2 py-2"
+        style={wide ? { gridColumn: 1, gridRow: '1 / span 3' } : { gridRow: 2 }}
+      >
+        <div
+          style={{ width: wide ? 'min(100%, calc(100dvh - 120px))' : 'min(100%, calc(100dvh - 370px))' }}
+          className="min-w-[240px]"
+        >
           <PlayerBar name={topName} elo={topElo} white={topIsWhite} />
           <div className="flex gap-1.5 my-1">
             <EvalBar whiteWin={whiteWin} flipped={flipped} label={evalText} />
@@ -436,7 +471,15 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
       </div>
 
       {/* Move strip */}
-      <div ref={moveListRef} className="shrink-0 flex gap-1.5 overflow-x-auto px-3 py-2 no-scrollbar" style={{ background: CARD }}>
+      <div
+        ref={moveListRef}
+        className={
+          wide
+            ? 'min-h-0 flex flex-wrap content-start gap-1 overflow-y-auto p-2 rounded-xl my-3'
+            : 'shrink-0 flex gap-1.5 overflow-x-auto px-3 py-2 no-scrollbar'
+        }
+        style={{ background: CARD, ...(wide ? { gridColumn: 2, gridRow: 2 } : { gridRow: 3 }) }}
+      >
         {game.moves.map((m) => {
           const a = report.moves[m.ply];
           const active = m.ply === ply;
@@ -461,7 +504,10 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
       </div>
 
       {/* Controls */}
-      <div className="shrink-0 px-2 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]" style={{ background: CARD }}>
+      <div
+        className={`shrink-0 px-2 pt-1 pb-[max(10px,env(safe-area-inset-bottom))] ${wide ? 'rounded-xl' : ''}`}
+        style={{ background: CARD, ...(wide ? { gridColumn: 2, gridRow: 3 } : { gridRow: 4 }) }}
+      >
         <div className="flex gap-1.5 mb-1">
           <button
             type="button"
@@ -509,6 +555,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
             <ChevronsRight className="w-7 h-7" />
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

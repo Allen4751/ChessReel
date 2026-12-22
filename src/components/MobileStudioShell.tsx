@@ -204,12 +204,15 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         : 'h-[32dvh] min-h-[185px] max-h-[265px] shrink-0';
 
   return (
-    <div className="lg:hidden h-[100dvh] flex flex-col bg-white overflow-hidden select-none">
+    <div className="lg:hidden h-[100dvh] flex flex-col bg-[#262421] overflow-hidden select-none">
       {/* Compact Safe-Area Top Header */}
-      <header className="pt-safe bg-white border-b border-gray-200 shrink-0 z-30">
-        <div className="h-10 landscape:h-9 px-3.5 flex items-center justify-between gap-3">
+      <header className="pt-safe bg-[#262421] border-b border-black/30 shrink-0 z-30">
+        <div className="h-12 landscape:h-10 px-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-base font-extrabold tracking-tight text-gray-900 whitespace-nowrap">
+            <span className="w-7 h-7 rounded-lg bg-[#81B64C] flex items-center justify-center shrink-0" aria-hidden="true">
+              <Film className="w-4 h-4 text-white" />
+            </span>
+            <span className="text-lg font-black tracking-tight text-white whitespace-nowrap">
               ChessReel
             </span>
             {!isOnline && (
@@ -242,10 +245,21 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
             <button
               type="button"
               onClick={onOpenLibrary}
-              className="min-h-[36px] px-2 inline-flex items-center gap-1.5 text-xs font-semibold text-gray-800 hover:text-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-white/85 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
             >
-              <FolderOpen className="w-4 h-4 text-emerald-700" />
+              <FolderOpen className="w-4 h-4 text-[#81B64C]" />
               Library{totalSavedItems > 0 ? ` (${totalSavedItems})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('export');
+                setSheetSize('half');
+              }}
+              className="min-h-[36px] px-3.5 rounded-lg bg-[#81B64C] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-[0_2px_0_#5C8A32] active:translate-y-px cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Film className="w-3.5 h-3.5" />
+              Make video
             </button>
           </div>
         </div>
@@ -284,7 +298,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         {/* Slide-Up / Side Bottom Drawer */}
         <section
           aria-label="Reel Editor Drawer"
-          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-white rounded-t-2xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-gray-200 shadow-2xl overflow-hidden`}
+          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-white rounded-t-3xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-gray-200 shadow-[0_-8px_30px_rgba(0,0,0,0.35)] overflow-hidden`}
         >
           {/* Portrait Grab / Size Toggle Handle */}
           <button
@@ -395,7 +409,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
       {/* Fixed Thumb-Zone Bottom Tab Navigation Rail */}
       <nav
         aria-label="Mobile Studio Navigation"
-        className="bg-white/95 backdrop-blur-md border-t border-gray-200 pb-safe shrink-0 z-30"
+        className="bg-[#262421] border-t border-black/30 pb-safe shrink-0 z-30"
       >
         <div className="grid grid-cols-5 h-13 landscape:h-10">
           {tabs.map((tab) => {
@@ -408,8 +422,8 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
                 onClick={() => handleSelectTab(tab.id)}
                 className={`min-h-[40px] flex flex-col landscape:flex-row items-center justify-center gap-0.5 landscape:gap-1.5 transition-colors cursor-pointer ${
                   isActive
-                    ? 'text-emerald-700 font-semibold'
-                    : 'text-gray-500 hover:text-gray-800'
+                    ? 'text-[#81B64C] font-bold'
+                    : 'text-white/60 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
