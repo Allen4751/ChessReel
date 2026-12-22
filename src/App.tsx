@@ -60,7 +60,7 @@ import { exportGameToMp4, type ExportProgress } from './lib/video/encoder';
 
 const SPEED_STORAGE_KEY = 'chessreel_speed_v1';
 const QUALITY_STORAGE_KEY = 'chessreel_quality_v1';
-const VALID_SPEEDS: PlaybackSpeed[] = [0.25, 0.5, 0.75, 1, 1.5, 2];
+const VALID_SPEEDS: PlaybackSpeed[] = [0.05, 0.1, 0.15, 0.2, 0.25, 0.5, 0.75, 1, 1.5, 2];
 
 function loadSavedSpeed(): PlaybackSpeed {
   if (typeof window === 'undefined') return 1;

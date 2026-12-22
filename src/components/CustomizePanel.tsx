@@ -138,6 +138,10 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const speeds: Array<{ value: PlaybackSpeed; label: string }> = [
+    { value: 0.05, label: '0.05x' },
+    { value: 0.1, label: '0.1x' },
+    { value: 0.15, label: '0.15x' },
+    { value: 0.2, label: '0.2x' },
     { value: 0.25, label: '0.25x' },
     { value: 0.5, label: '0.5x' },
     { value: 0.75, label: '0.75x' },
@@ -345,14 +349,16 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
             Video Speed
           </label>
           <span className="text-[11px] text-gray-500">
-            {settings.speed < 1
+            {settings.speed <= 0.2
+              ? `Very slow · about ${(0.42 / settings.speed).toFixed(1)}s per move`
+              : settings.speed < 1
               ? 'Slower study pace'
               : settings.speed > 1
                 ? 'Faster blitz pace'
                 : 'Standard pace'}
           </span>
         </div>
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 bg-gray-100 rounded-lg">
+        <div className="grid grid-cols-4 sm:grid-cols-5 gap-1 p-1 bg-gray-100 rounded-lg">
           {speeds.map((sp) => (
             <button
               key={sp.value}

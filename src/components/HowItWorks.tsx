@@ -10,7 +10,7 @@ export const HowItWorks: React.FC = () => {
     {
       num: '02.',
       title: 'Scrub & style your board',
-      body: 'Switch between Classic Green and Dark Mode themes, adjust move speed (0.5x–2x), flip board perspective, and toggle title cards or highlight reels.',
+      body: 'Switch between Classic Green and Dark Mode themes, adjust move speed (0.05x–2x), flip board perspective, and toggle title cards or highlight reels.',
     },
     {
       num: '03.',

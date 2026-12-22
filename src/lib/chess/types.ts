@@ -7,7 +7,7 @@ export type PieceSetId = 'cburnett' | 'neo' | 'alpha' | 'merida';
 export type BackgroundStyle = 'gradient' | 'wood' | 'felt' | 'solid';
 export type AspectRatio = '9:16' | '16:9';
 export type ExportQuality = '720p' | '1080p';
-export type PlaybackSpeed = 0.25 | 0.5 | 0.75 | 1 | 1.5 | 2;
+export type PlaybackSpeed = 0.05 | 0.1 | 0.15 | 0.2 | 0.25 | 0.5 | 0.75 | 1 | 1.5 | 2;
 export type BoardOrientation = 'white' | 'black';
 
 export type MusicTrackId = 'none' | 'lofi' | 'tension' | 'cinematic' | 'custom';
