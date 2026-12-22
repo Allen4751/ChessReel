@@ -350,7 +350,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
           </label>
           <span className="text-[11px] text-gray-500">
             {settings.speed <= 0.2
-              ? `Very slow · about ${(0.42 / settings.speed).toFixed(1)}s per move`
+              ? `Very slow · about ${(0.42 / settings.speed).toFixed(1)}s pause before each move`
               : settings.speed < 1
               ? 'Slower study pace'
               : settings.speed > 1
