@@ -144,12 +144,9 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   const initialClipEvalCp = firstMove ? firstMove.evalBeforeCp : game.initialEvalCp;
 
   const speed = settings.speed || 1;
-  // Crisp physical piece flick (~105ms at 1x, 75ms at 2x, 160ms at 0.5x, longer below that) so pieces never drag
-  // Below 0.5x the piece glide stretches too (up to ~520ms) so very slow reels still look smooth, not jerky.
-  const moveAnimMs =
-    speed < 0.5
-      ? Math.round(Math.min(520, 160 * Math.pow(0.5 / speed, 0.6)))
-      : Math.max(75, Math.min(160, Math.round(105 / Math.pow(speed, 0.35))));
+  // The piece itself always moves crisply (~105ms at 1x, 160ms max when slowed). Speed only changes
+  // how long the position rests before the next move, never how slowly a piece slides.
+  const moveAnimMs = Math.max(75, Math.min(160, Math.round(105 / Math.pow(speed, 0.35))));
   const normalHoldMs = Math.round(420 / speed);
 
   const dramaticFactor =
