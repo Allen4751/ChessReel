@@ -144,8 +144,12 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
   const initialClipEvalCp = firstMove ? firstMove.evalBeforeCp : game.initialEvalCp;
 
   const speed = settings.speed || 1;
-  // Crisp physical piece flick (~105ms at 1x, 75ms at 2x, 160ms at 0.25x) so pieces never drag
-  const moveAnimMs = Math.max(75, Math.min(160, Math.round(105 / Math.pow(speed, 0.35))));
+  // Crisp physical piece flick (~105ms at 1x, 75ms at 2x, 160ms at 0.5x, longer below that) so pieces never drag
+  // Below 0.5x the piece glide stretches too (up to ~520ms) so very slow reels still look smooth, not jerky.
+  const moveAnimMs =
+    speed < 0.5
+      ? Math.round(Math.min(520, 160 * Math.pow(0.5 / speed, 0.6)))
+      : Math.max(75, Math.min(160, Math.round(105 / Math.pow(speed, 0.35))));
   const normalHoldMs = Math.round(420 / speed);
 
   const dramaticFactor =
@@ -157,7 +161,8 @@ export function buildTimeline(game: ParsedGame, settings: ReelSettings): Timelin
 
   const dramaticHoldMs = Math.round((420 * dramaticFactor) / speed);
   const captionExtraMs = settings.dramaticHold === 'off' ? 0 : Math.round(380 / speed);
-  const finalHoldMs = Math.round((settings.dramaticHold === 'dramatic' ? 1650 : 1200) / speed);
+  // Capped so ultra-slow reels don't end with a 20+ second frozen final position
+  const finalHoldMs = Math.min(5000, Math.round((settings.dramaticHold === 'dramatic' ? 1650 : 1200) / speed));
 
   // Determine simulated or PGN clocks
   const simConfig = getPresetTimeControl(settings.clockPreset);
