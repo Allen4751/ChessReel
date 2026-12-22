@@ -6,13 +6,16 @@ import type {
   CoachClassification,
   CoachGameReport,
   CoachMoveAnalysis,
+  CoachPhaseSummary,
   CoachSideSummary,
+  GamePhase,
   MoveBadge,
   ParsedGame,
   ParsedMove,
   PieceColor,
   PieceType,
 } from '../chess/types';
+import { badgeForClassification, CLASSIFICATION_STYLE } from './classificationStyle';
 import { type EngineEvaluation, getSharedStockfish } from './stockfishEngine';
 
 export interface CoachAnalysisProgress {
@@ -26,9 +29,9 @@ export interface CoachAnalysisProgress {
 export type CoachDepthPreset = 'quick' | 'balanced' | 'deep';
 
 const DEPTH_MAP: Record<CoachDepthPreset, number> = {
-  quick: 8,
-  balanced: 11,
-  deep: 14,
+  quick: 10,
+  balanced: 13,
+  deep: 16,
 };
 
 const PIECE_NAMES: Record<PieceType, string> = {
@@ -48,10 +51,6 @@ const PIECE_VALUES: Record<PieceType, number> = {
   q: 9,
   k: 100,
 };
-
-function capitalize(word: string): string {
-  return word.charAt(0).toUpperCase() + word.slice(1);
-}
 
 /**
  * Standard expected-points / win-chance curve (0..100) matching Lichess & Chess.com accuracy math.
@@ -170,7 +169,7 @@ function detectMateOrMaterialBlunder(
   // 1. Checkmates & Mate misses
   if (move.isCheckmate) {
     return {
-      headline: `Checkmate! ${move.san}`,
+      headline: `${move.san} — checkmate!`,
       explanation: `Game over — ${moverName} delivers a forced checkmate and wins the game.`,
       shortCaption: 'Checkmate!',
     };
@@ -180,9 +179,10 @@ function detectMateOrMaterialBlunder(
     const n = Math.abs(mateAfterWhite!);
     // Show the line that actually follows the move played (not the pre-move best line,
     // which can start with a different move).
-    const mateLine = [move.san, ...refutationLineSan].slice(0, 4);
+    // mate in n after this move = this move + (2n) more plies, ending on the mating move
+    const mateLine = [move.san, ...refutationLineSan].slice(0, Math.min(2 * n + 1, 7));
     return {
-      headline: classification === 'brilliant' ? `Brilliant! Mate in ${n}` : `Forced Mate in ${n}`,
+      headline: classification === 'brilliant' ? `${move.san} is brilliant — mate in ${n}!` : `${move.san} forces mate in ${n}`,
       explanation: `${move.san} forces checkmate in ${n} move${n === 1 ? '' : 's'}${mateLine.length > 1 ? ` (${mateLine.join(' ')})` : ''}.`,
       shortCaption: `Forces mate in ${n}!`,
     };
@@ -192,8 +192,8 @@ function detectMateOrMaterialBlunder(
     const n = Math.abs(mateAfterWhite!);
     const punish = refutationLineSan[0];
     return {
-      headline: `Blunder — Allows Mate in ${n}`,
-      explanation: `${move.san} opens the door to checkmate in ${n}${punish ? ` starting with ${punish}` : ''}.${bestMoveSan ? ` ${bestMoveSan} stayed safe.` : ''}`,
+      headline: `${move.san} is a blunder — allows mate in ${n}`,
+      explanation: `${move.san} opens the door to checkmate in ${n}${punish ? ` starting with ${punish}` : ''}.${bestMoveSan && bestMoveSan !== move.san ? ` ${bestMoveSan} stayed safe.` : ''}`,
       shortCaption: punish ? `Allows M${n} (${punish})` : `Allows mate in ${n}`,
     };
   }
@@ -201,11 +201,14 @@ function detectMateOrMaterialBlunder(
   if (
     hadForcedMate &&
     !moverFoundMate &&
-    (classification === 'blunder' || classification === 'mistake' || classification === 'inaccuracy')
+    (classification === 'blunder' ||
+      classification === 'mistake' ||
+      classification === 'inaccuracy' ||
+      classification === 'miss')
   ) {
     const n = Math.abs(mateBeforeWhite!);
     return {
-      headline: `Missed Mate in ${n}`,
+      headline: `${move.san} is ${classification === 'blunder' ? 'a blunder' : 'a miss'} — mate in ${n} was available`,
       explanation: `${bestMoveSan ?? 'Another move'} forced checkmate in ${n}! After ${move.san}, the opponent survives the attack.`,
       shortCaption: bestMoveSan ? `Missed M${n}: ${bestMoveSan}` : `Missed mate in ${n}`,
     };
@@ -215,7 +218,7 @@ function detectMateOrMaterialBlunder(
   if (classification === 'brilliant') {
     const pieceLabel = PIECE_NAMES[move.piece];
     return {
-      headline: `Brilliant Sacrifice! ${move.san}`,
+      headline: `${move.san} is brilliant!`,
       explanation: `${moverName} sacrifices the ${pieceLabel} on ${move.to} for a decisive attack${move.isCheck ? ' with check' : ''}. Even best defense leaves ${oppName} under huge pressure!`,
       shortCaption: `Brilliant ${pieceLabel} sacrifice!`,
     };
@@ -224,7 +227,7 @@ function detectMateOrMaterialBlunder(
   if (classification === 'great') {
     const pieceLabel = PIECE_NAMES[move.piece];
     return {
-      headline: `Great Move! ${move.san}`,
+      headline: `${move.san} is a great move!`,
       explanation: `${move.san} is the key move here — it keeps ${moverName}'s advantage and solves the position's main threat using the ${pieceLabel}.`,
       shortCaption: move.isCapture ? `Great capture: ${move.san}` : `Only great move!`,
     };
@@ -232,7 +235,7 @@ function detectMateOrMaterialBlunder(
 
   if (classification === 'book') {
     return {
-      headline: 'Opening Theory',
+      headline: `${move.san} is a book move`,
       explanation: `${move.san} is a solid opening move, developing pieces and fighting for the center.`,
       shortCaption: 'Book move',
     };
@@ -242,7 +245,7 @@ function detectMateOrMaterialBlunder(
     const isTopChoice = !bestMoveSan || bestMoveSan === move.san;
     const winsPiece = move.isCapture && move.captured ? ` Wins a ${PIECE_NAMES[move.captured]}.` : '';
     return {
-      headline: `Best Move · ${move.san}`,
+      headline: `${move.san} is the best move`,
       explanation: isTopChoice
         ? `Matches Stockfish's #1 choice.${winsPiece}`
         : `Practically as strong as Stockfish's top pick, ${bestMoveSan}.${winsPiece}`,
@@ -259,7 +262,7 @@ function detectMateOrMaterialBlunder(
           ? 'Keeps your winning advantage under control.'
           : 'Keeps the position healthy and balanced.';
     return {
-      headline: classification === 'excellent' ? 'Excellent Move' : 'Good Move',
+      headline: `${move.san} is ${classification === 'excellent' ? 'excellent' : 'good'}`,
       explanation: bestMoveSan && bestMoveSan !== move.san
         ? `A solid move. Stockfish slightly preferred ${bestMoveSan}.`
         : situation,
@@ -326,7 +329,7 @@ function detectMateOrMaterialBlunder(
       tacticReason = `This swings the game sharply in ${oppName}'s favor (${evalDropPawns.toFixed(1)} pawns worse).`;
       shortReason = refFirstSan ? `Allows ${refFirstSan}` : `-${evalDropPawns.toFixed(1)} swing`;
     } else if (bestMoveSan && bestMoveSan !== move.san) {
-      tacticReason = `There was a stronger move available — ${bestMoveSan} kept better control of the position.`;
+      tacticReason = 'There was a stronger option that kept better control of the position.';
       shortReason = `Better: ${bestMoveSan}`;
     } else {
       tacticReason = `${oppName} gains the initiative after this move.`;
@@ -334,11 +337,15 @@ function detectMateOrMaterialBlunder(
     }
   }
 
-  const label = capitalize(classification);
-  const bestHint = bestMoveSan && bestMoveSan !== move.san ? ` Better was ${bestMoveSan}.` : '';
+  if (classification === 'miss' && !(hadForcedMate && !moverFoundMate)) {
+    tacticReason = `${oppName} just slipped, but ${move.san} doesn't make the most of it and lets the advantage go.`;
+    shortReason = 'Missed chance';
+  }
+
+  const bestHint = bestMoveSan && bestMoveSan !== move.san ? ` Best was ${bestMoveSan}.` : '';
 
   return {
-    headline: `${label} · ${move.san}`,
+    headline: `${move.san} is ${CLASSIFICATION_STYLE[classification].phrase}`,
     explanation: `${tacticReason}${bestHint}`,
     shortCaption:
       bestMoveSan && bestMoveSan !== move.san && !shortReason.includes('Better:')
@@ -357,6 +364,8 @@ function classifyMove(
   mateBeforeWhite: number | undefined,
   mateAfterWhite: number | undefined,
   hasOpeningMatch: boolean,
+  /** Win-chance the opponent threw away with THEIR previous move (0 if none) */
+  prevOppWinLoss: number,
 ): { classification: CoachClassification; badge?: MoveBadge } {
   const moverSign = move.color === 'w' ? 1 : -1;
   const oppGetsMate =
@@ -372,27 +381,37 @@ function classifyMove(
     Math.sign(mateAfterWhite) === moverSign &&
     Math.abs(mateAfterWhite) <= 10;
 
+  const matchesBest = Boolean(bestMoveUci) && playedUci.toLowerCase() === bestMoveUci!.toLowerCase();
+
+  const result = (classification: CoachClassification) => ({
+    classification,
+    badge: badgeForClassification(classification),
+  });
+
   // Delivering mate is simply the best move — it isn't a "brilliancy" (that would inflate the
   // Brilliant tally of every game that ends in checkmate).
   if (move.isCheckmate) {
-    return { classification: 'best' };
+    return result('best');
   }
 
   // Opening theory (only while the move is genuinely near-optimal)
   if (hasOpeningMatch && move.ply <= 10 && winLoss <= 2.5 && !oppGetsMate) {
-    return { classification: 'book' };
+    return result('book');
   }
 
-  // Forced mate lost or allowed
-  if (oppGetsMate && (mateBeforeWhite === undefined || Math.sign(mateBeforeWhite) !== -moverSign)) {
-    return { classification: 'blunder', badge: '??' };
+  // Forced mate allowed (unless it was already unavoidable, or this is the engine's own top move)
+  if (
+    oppGetsMate &&
+    !matchesBest &&
+    (mateBeforeWhite === undefined || Math.sign(mateBeforeWhite) !== -moverSign)
+  ) {
+    return result('blunder');
   }
   if (hadForcedMate && !moverFoundMate) {
-    // Had a forced mate and let it slip. Big evaluation drops are blunders; otherwise still
-    // flag it as an inaccuracy instead of silently grading a missed mate as "Good".
-    if (winLoss > 10) return { classification: 'blunder', badge: '??' };
-    if (winLoss > 4.5) return { classification: 'mistake', badge: '?' };
-    return { classification: 'inaccuracy', badge: '?!' };
+    // Had a forced mate and let it slip. Big evaluation drops are blunders; otherwise it is a
+    // "Miss" (Chess.com's grade for failing to cash in a winning chance).
+    if (winLoss > 10) return result('blunder');
+    return result('miss');
   }
 
   // Piece sacrifice that stays near top choice = Brilliant!
@@ -408,37 +427,51 @@ function classifyMove(
     !move.isCapture &&
     isSquareUndefended(move.fenAfter, move.to, move.color)
   );
-  // A sacrifice is only "brilliant" if you weren't already completely winning
-  if (droppedPiece && winLoss <= 3.0 && evalAfterMoverCp >= -20 && evalBeforeMoverCp < 600 && move.ply >= 6) {
-    return { classification: 'brilliant', badge: '!!' };
+  // A sacrifice is only "brilliant" if you weren't already completely winning — except a
+  // sacrifice that forces checkmate, which is a brilliancy whatever the evaluation was.
+  if (
+    droppedPiece &&
+    winLoss <= 3.0 &&
+    evalAfterMoverCp >= -20 &&
+    (evalBeforeMoverCp < 600 || moverFoundMate) &&
+    move.ply >= 6
+  ) {
+    return result('brilliant');
   }
-
-  const matchesBest = bestMoveUci && playedUci.toLowerCase() === bestMoveUci.toLowerCase();
 
   // Great move: finds a winning turn or saves a tough spot as best choice
   if (
     matchesBest &&
     (moverFoundMate || (evalBeforeMoverCp < 120 && evalAfterMoverCp > 250) || (evalBeforeMoverCp < -100 && evalAfterMoverCp > -30))
   ) {
-    return { classification: 'great', badge: '!' };
+    return result('great');
   }
 
   if (matchesBest || winLoss <= 1.5) {
-    return { classification: 'best' };
+    return result('best');
   }
   if (winLoss <= 4.5) {
-    return { classification: 'excellent' };
+    return result('excellent');
   }
   if (winLoss <= 9.0) {
-    return { classification: 'good' };
+    return result('good');
   }
+
+  // "Miss": the opponent just made a real error, we were clearly better, and this move
+  // didn't punish it (it gave back a meaningful chunk of the advantage without being a blunder).
+  const opponentJustErred = prevOppWinLoss >= 10;
+  const stillBetter = evalBeforeMoverCp >= 120;
+  if (opponentJustErred && stillBetter && winLoss <= 28.0) {
+    return result('miss');
+  }
+
   if (winLoss <= 16.5) {
-    return { classification: 'inaccuracy', badge: '?!' };
+    return result('inaccuracy');
   }
   if (winLoss <= 28.0) {
-    return { classification: 'mistake', badge: '?' };
+    return result('mistake');
   }
-  return { classification: 'blunder', badge: '??' };
+  return result('blunder');
 }
 
 function emptyCounts(): Record<CoachClassification, number> {
@@ -451,31 +484,71 @@ function emptyCounts(): Record<CoachClassification, number> {
     book: 0,
     inaccuracy: 0,
     mistake: 0,
+    miss: 0,
     blunder: 0,
   };
 }
 
-function buildSideSummary(analyses: CoachMoveAnalysis[]): CoachSideSummary {
+interface ScoredMove {
+  analysis: CoachMoveAnalysis;
+  /** Per-move accuracy 0..100 */
+  accuracy: number;
+  /** Volatility weight: moves in sharp, decisive stretches count for more */
+  weight: number;
+  phase: GamePhase;
+}
+
+/** Lichess/Chess.com-style per-move accuracy from the win-chance the move gave away. */
+function moveAccuracyFromLoss(winChanceLoss: number): number {
+  // Includes the +1 "uncertainty" bonus Lichess uses so perfect play scores a clean 100%
+  const raw = 103.1668 * Math.exp(-0.04354 * winChanceLoss) - 3.1669 + 1;
+  return Math.max(0, Math.min(100, raw));
+}
+
+/**
+ * Game accuracy = average of the volatility-weighted mean and the harmonic mean of per-move
+ * accuracies (the same blend Lichess uses). The harmonic term makes a single blunder hurt, and
+ * the weights make mistakes in decisive moments matter more than slips in dead-equal positions.
+ */
+function blendedAccuracy(items: Array<{ accuracy: number; weight: number }>): number {
+  if (items.length === 0) return 100;
+  const weightSum = items.reduce((sum, i) => sum + i.weight, 0) || 1;
+  const weighted = items.reduce((sum, i) => sum + i.accuracy * i.weight, 0) / weightSum;
+  const harmonic = items.length / items.reduce((sum, i) => sum + 1 / Math.max(i.accuracy, 1), 0);
+  return Math.round(((weighted + harmonic) / 2) * 10) / 10;
+}
+
+function stdDev(values: number[]): number {
+  if (values.length === 0) return 0;
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  const variance = values.reduce((a, b) => a + (b - mean) * (b - mean), 0) / values.length;
+  return Math.sqrt(variance);
+}
+
+function nonPawnMaterial(move: ParsedMove): number {
+  let total = 0;
+  for (const row of move.boardBefore) {
+    for (const cell of row) {
+      if (cell && cell.type !== 'p' && cell.type !== 'k') total += PIECE_VALUES[cell.type];
+    }
+  }
+  return total;
+}
+
+function buildSideSummary(scored: ScoredMove[]): CoachSideSummary {
   const counts = emptyCounts();
-  if (analyses.length === 0) {
+  if (scored.length === 0) {
     return { accuracy: 100, avgWinLoss: 0, estimatedElo: 1500, counts };
   }
 
-  let accSum = 0;
   let lossSum = 0;
-  for (const m of analyses) {
-    counts[m.classification]++;
-    lossSum += m.winChanceLoss;
-    // Standard Lichess/Chess.com exponential move accuracy formula
-    const moveAcc = Math.max(
-      0,
-      Math.min(100, 103.1668 * Math.exp(-0.04354 * m.winChanceLoss) - 3.1669),
-    );
-    accSum += m.classification === 'book' ? Math.max(96, moveAcc) : moveAcc;
+  for (const m of scored) {
+    counts[m.analysis.classification]++;
+    lossSum += m.analysis.winChanceLoss;
   }
 
-  const accuracy = Math.round((accSum / analyses.length) * 10) / 10;
-  const avgWinLoss = Math.round((lossSum / analyses.length) * 10) / 10;
+  const accuracy = blendedAccuracy(scored);
+  const avgWinLoss = Math.round((lossSum / scored.length) * 10) / 10;
 
   // Playful rating estimate calibrated cleanly from game accuracy (400..2800)
   const rawElo = Math.round((450 + Math.pow(accuracy / 100, 2.35) * 2350) / 50) * 50;
@@ -503,6 +576,48 @@ function fallbackStaticEval(fen: string): EngineEvaluation {
     pvUci: [],
     depth: 0,
   };
+}
+
+interface PositionEval {
+  cp: number;
+  mate?: number;
+  bestMoveUci?: string;
+  pvUci: string[];
+}
+
+/**
+ * Every position is searched independently, so a shallow search can badly misjudge a sharp
+ * position (e.g. rate a forced mating sacrifice as merely "+2"), even though the NEXT position
+ * — searched one ply deeper along the very same line — shows the truth (mate in 2).
+ *
+ * When the move that was actually played next equals the engine's top choice for a position,
+ * that child evaluation is strictly more informed, so we use it for the parent. Mate distances
+ * are re-based to the parent: a mate belonging to the side that just replied is one move longer.
+ * This is a single, non-chained step so mate counts never drift.
+ */
+function refineEvals(game: ParsedGame, evals: PositionEval[]): PositionEval[] {
+  const refined = evals.slice();
+  for (let k = 1; k < evals.length - 1; k++) {
+    const reply = game.moves[k];
+    const cur = evals[k];
+    const child = evals[k + 1];
+    if (!reply || !cur.bestMoveUci) continue;
+    const replyUci = `${reply.from}${reply.to}${reply.promotion ?? ''}`.toLowerCase();
+    if (cur.bestMoveUci.toLowerCase() !== replyUci) continue;
+
+    let mate = child.mate;
+    if (mate !== undefined && !reply.isCheckmate) {
+      const winner: PieceColor = mate > 0 ? 'w' : 'b';
+      if (winner === reply.color) mate += mate > 0 ? 1 : -1;
+    }
+    refined[k] = {
+      cp: child.cp,
+      mate,
+      bestMoveUci: cur.bestMoveUci,
+      pvUci: [cur.bestMoveUci, ...child.pvUci],
+    };
+  }
+  return refined;
 }
 
 /**
@@ -603,27 +718,46 @@ export async function analyzeGameWithCoach(
     phase: 'building-report',
   });
 
+  // Engine-vs-engine consistency pass (see refineEvals) — skipped for the static fallback
+  const graded = usingFallback ? evals : refineEvals(game, evals);
+
   const moveAnalyses: Record<number, CoachMoveAnalysis> = {};
-  const whiteList: CoachMoveAnalysis[] = [];
-  const blackList: CoachMoveAnalysis[] = [];
+  const whiteList: ScoredMove[] = [];
+  const blackList: ScoredMove[] = [];
   const keyMomentPlies: number[] = [];
+
+  // Volatility weights: stdev of the win-chance curve over a short window starting at each move
+  const whiteWinChances = evals.map((e) => cpToWinChance(e.cp));
+  const windowSize = Math.max(2, Math.min(8, Math.floor(totalPlies / 10)));
+  const weightForMove = (i: number): number => {
+    const window = whiteWinChances.slice(i, i + windowSize + 1);
+    return Math.max(0.5, Math.min(12, stdDev(window)));
+  };
+
+  let endgameReached = false;
 
   for (let i = 0; i < totalPlies; i++) {
     const move = game.moves[i];
-    const before = evals[i];
-    const after = evals[i + 1];
+    const before = graded[i];
+    const after = graded[i + 1];
     const moverSign = move.color === 'w' ? 1 : -1;
 
     const evalBeforeMoverCp = before.cp * moverSign;
     const evalAfterMoverCp = after.cp * moverSign;
     const winChanceBefore = cpToWinChance(evalBeforeMoverCp);
     const winChanceAfter = cpToWinChance(evalAfterMoverCp);
-    const winChanceLoss = Math.max(0, Math.round((winChanceBefore - winChanceAfter) * 10) / 10);
-
     const playedUci = `${move.from}${move.to}${move.promotion ?? ''}`;
+    // Playing the engine's own top move can never lose win-chance, by definition
+    const playedEngineBest =
+      !usingFallback && evals[i].bestMoveUci?.toLowerCase() === playedUci.toLowerCase();
+    const winChanceLoss = playedEngineBest
+      ? 0
+      : Math.max(0, Math.round((winChanceBefore - winChanceAfter) * 10) / 10);
     const bestLineSan = uciToSanLine(move.fenBefore, before.pvUci, 5);
-    const refutationLineSan = uciToSanLine(move.fenAfter, after.pvUci, 4);
+    const refutationLineSan = uciToSanLine(move.fenAfter, after.pvUci, 8);
     const bestMoveSan = bestLineSan[0];
+
+    const prevOppWinLoss = i > 0 ? moveAnalyses[game.moves[i - 1].ply]?.winChanceLoss ?? 0 : 0;
 
     const { classification, badge } = classifyMove(
       move,
@@ -635,6 +769,7 @@ export async function analyzeGameWithCoach(
       before.mate,
       after.mate,
       Boolean(game.metadata.opening),
+      prevOppWinLoss,
     );
 
     const { headline, explanation, shortCaption } = detectMateOrMaterialBlunder(
@@ -653,6 +788,7 @@ export async function analyzeGameWithCoach(
     if (
       classification === 'blunder' ||
       classification === 'mistake' ||
+      classification === 'miss' ||
       classification === 'inaccuracy'
     ) {
       const bestParts = uciMoveParts(before.bestMoveUci);
@@ -670,6 +806,7 @@ export async function analyzeGameWithCoach(
     const isKeyMoment =
       classification === 'blunder' ||
       classification === 'mistake' ||
+      classification === 'miss' ||
       classification === 'brilliant' ||
       classification === 'great' ||
       move.isCheckmate;
@@ -703,8 +840,34 @@ export async function analyzeGameWithCoach(
     };
 
     moveAnalyses[move.ply] = item;
-    if (move.color === 'w') whiteList.push(item);
-    else blackList.push(item);
+
+    if (!endgameReached && nonPawnMaterial(move) <= 14) endgameReached = true;
+    const phase: GamePhase = endgameReached ? 'endgame' : move.ply <= 20 ? 'opening' : 'middlegame';
+    const baseAccuracy = moveAccuracyFromLoss(winChanceLoss);
+    const scoredMove: ScoredMove = {
+      analysis: item,
+      accuracy: classification === 'book' ? Math.max(96, baseAccuracy) : baseAccuracy,
+      weight: weightForMove(i),
+      phase,
+    };
+    if (move.color === 'w') whiteList.push(scoredMove);
+    else blackList.push(scoredMove);
+  }
+
+  // Opening / middlegame / endgame accuracy breakdown
+  const phases: CoachPhaseSummary[] = [];
+  for (const phase of ['opening', 'middlegame', 'endgame'] as GamePhase[]) {
+    const w = whiteList.filter((m) => m.phase === phase);
+    const b = blackList.filter((m) => m.phase === phase);
+    const plies = [...w, ...b].map((m) => m.analysis.ply);
+    if (plies.length === 0) continue;
+    phases.push({
+      phase,
+      startPly: Math.min(...plies),
+      endPly: Math.max(...plies),
+      white: w.length ? blendedAccuracy(w) : null,
+      black: b.length ? blendedAccuracy(b) : null,
+    });
   }
 
   return {
@@ -715,5 +878,7 @@ export async function analyzeGameWithCoach(
     black: buildSideSummary(blackList),
     moves: moveAnalyses,
     keyMomentPlies,
+    phases,
+    isFallback: usingFallback,
   };
 }

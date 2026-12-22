@@ -352,14 +352,21 @@ export const ReelPreview: React.FC<ReelPreviewProps> = ({
     const coachAnalysis =
       reviewMode && curMove && coachReport ? coachReport.moves[curMove.ply] : undefined;
 
+    // In Review Mode every graded move gets its Chess.com-style badge on the board, plus the
+    // Coach's best-move / threat arrows when the move has none of its own.
+    const needsCoachOverlay =
+      curMove &&
+      coachAnalysis &&
+      ((curMove.badge === undefined && coachAnalysis.badge !== undefined) ||
+        (curMove.arrows.length === 0 && coachAnalysis.coachArrows.length > 0));
     const renderFrameState =
-      curMove && coachAnalysis && curMove.arrows.length === 0 && coachAnalysis.coachArrows.length > 0
+      curMove && coachAnalysis && needsCoachOverlay
         ? {
             ...frameState,
             activeMove: {
               ...curMove,
               badge: curMove.badge ?? coachAnalysis.badge,
-              arrows: coachAnalysis.coachArrows,
+              arrows: curMove.arrows.length > 0 ? curMove.arrows : coachAnalysis.coachArrows,
             },
           }
         : frameState;

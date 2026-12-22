@@ -11,6 +11,7 @@ import type {
   PieceType,
   ReelSettings,
 } from '../chess/types';
+import { BADGE_TO_CLASSIFICATION, CLASSIFICATION_STYLE } from '../coach/classificationStyle';
 import { easeInOutCubic, type FrameState, type Timeline } from './animator';
 import type { PieceImageMap } from './pieces';
 
@@ -119,15 +120,6 @@ const ARROW_COLORS: Record<BoardArrow['color'], string> = {
   red: 'rgba(239, 68, 68, 0.82)',
   amber: 'rgba(245, 158, 11, 0.84)',
   blue: 'rgba(59, 130, 246, 0.82)',
-};
-
-const BADGE_STYLES: Record<MoveBadge, { bg: string; text: string }> = {
-  '!!': { bg: '#06B6D4', text: '#FFFFFF' },
-  '!': { bg: '#3B82F6', text: '#FFFFFF' },
-  '!?': { bg: '#8B5CF6', text: '#FFFFFF' },
-  '?!': { bg: '#F59E0B', text: '#111827' },
-  '?': { bg: '#EA580C', text: '#FFFFFF' },
-  '??': { bg: '#DC2626', text: '#FFFFFF' },
 };
 
 const CAPTURE_GLYPHS: Record<PieceType, string> = {
@@ -513,7 +505,7 @@ function drawMoveBadge(
   sy: number,
   sqSize: number,
 ) {
-  const style = BADGE_STYLES[badge];
+  const style = CLASSIFICATION_STYLE[BADGE_TO_CLASSIFICATION[badge]];
   const r = Math.max(13, sqSize * 0.19);
   const cx = sx + sqSize - r * 0.72;
   const cy = sy + r * 0.72;
@@ -523,18 +515,82 @@ function drawMoveBadge(
   ctx.shadowBlur = 6;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = style.bg;
+  ctx.fillStyle = style.color;
   ctx.fill();
+  ctx.shadowBlur = 0;
   ctx.lineWidth = 2;
   ctx.strokeStyle = '#FFFFFF';
   ctx.stroke();
 
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = style.text;
-  ctx.font = `800 ${Math.round(r * 1.05)}px "Plus Jakarta Sans", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(badge, cx, cy + 1);
+  ctx.fillStyle = style.onColor;
+  ctx.strokeStyle = style.onColor;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  switch (style.glyph) {
+    case 'star': {
+      // 5-point star
+      const outer = r * 0.62;
+      const inner = outer * 0.42;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const rad = i % 2 === 0 ? outer : inner;
+        const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+        const px = cx + Math.cos(ang) * rad;
+        const py = cy + 0.04 * r + Math.sin(ang) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'check': {
+      ctx.lineWidth = Math.max(2.5, r * 0.2);
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.42, cy + r * 0.02);
+      ctx.lineTo(cx - r * 0.1, cy + r * 0.34);
+      ctx.lineTo(cx + r * 0.46, cy - r * 0.3);
+      ctx.stroke();
+      break;
+    }
+    case 'cross': {
+      ctx.lineWidth = Math.max(2.5, r * 0.22);
+      const d = r * 0.36;
+      ctx.beginPath();
+      ctx.moveTo(cx - d, cy - d);
+      ctx.lineTo(cx + d, cy + d);
+      ctx.moveTo(cx + d, cy - d);
+      ctx.lineTo(cx - d, cy + d);
+      ctx.stroke();
+      break;
+    }
+    case 'book': {
+      // Open book: two pages meeting at the spine
+      const w = r * 0.5;
+      const h = r * 0.42;
+      ctx.lineWidth = Math.max(2, r * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - h * 0.7);
+      ctx.lineTo(cx, cy + h);
+      ctx.moveTo(cx, cy - h * 0.7);
+      ctx.quadraticCurveTo(cx - w * 0.55, cy - h * 1.05, cx - w, cy - h * 0.7);
+      ctx.lineTo(cx - w, cy + h * 0.75);
+      ctx.quadraticCurveTo(cx - w * 0.55, cy + h * 0.4, cx, cy + h);
+      ctx.moveTo(cx, cy - h * 0.7);
+      ctx.quadraticCurveTo(cx + w * 0.55, cy - h * 1.05, cx + w, cy - h * 0.7);
+      ctx.lineTo(cx + w, cy + h * 0.75);
+      ctx.quadraticCurveTo(cx + w * 0.55, cy + h * 0.4, cx, cy + h);
+      ctx.stroke();
+      break;
+    }
+    default: {
+      ctx.font = `800 ${Math.round(r * 1.05)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(style.symbol, cx, cy + 1);
+    }
+  }
   ctx.restore();
 }
 

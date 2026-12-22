@@ -16,7 +16,19 @@ export type DramaticHoldLevel = 'off' | 'balanced' | 'dramatic';
 export type ClockPreset = 'pgn' | 'bullet-1' | 'blitz-3' | 'blitz-5' | 'rapid-10';
 export type AnnotationColor = 'green' | 'red' | 'amber' | 'blue';
 
-export type MoveBadge = '!!' | '!' | '!?' | '?!' | '?' | '??';
+export type MoveBadge =
+  | '!!'
+  | '!'
+  | '!?'
+  | '?!'
+  | '?'
+  | '??'
+  // Chess.com-style review icons (set by the Coach, drawn as vector glyphs)
+  | 'best'
+  | 'excellent'
+  | 'good'
+  | 'book'
+  | 'miss';
 
 export interface BoardArrow {
   from: string; // e.g. 'f3'
@@ -121,7 +133,19 @@ export type CoachClassification =
   | 'book'
   | 'inaccuracy'
   | 'mistake'
+  | 'miss'
   | 'blunder';
+
+export type GamePhase = 'opening' | 'middlegame' | 'endgame';
+
+export interface CoachPhaseSummary {
+  phase: GamePhase;
+  startPly: number;
+  endPly: number;
+  /** Accuracy 0..100 for each side within this phase, or null if that side made no move in it */
+  white: number | null;
+  black: number | null;
+}
 
 export interface CoachMoveAnalysis {
   ply: number;
@@ -162,6 +186,10 @@ export interface CoachGameReport {
   black: CoachSideSummary;
   moves: Record<number, CoachMoveAnalysis>; // keyed by 1-based ply
   keyMomentPlies: number[];
+  /** Opening / middlegame / endgame accuracy breakdown (only phases that occurred) */
+  phases?: CoachPhaseSummary[];
+  /** True when Stockfish could not start and a crude material-only evaluation was used instead */
+  isFallback?: boolean;
 }
 
 export interface ReelSettings {

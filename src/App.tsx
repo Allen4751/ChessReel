@@ -460,6 +460,7 @@ export default function App() {
       if (
         a.classification === 'blunder' ||
         a.classification === 'mistake' ||
+        a.classification === 'miss' ||
         a.classification === 'inaccuracy' ||
         a.classification === 'brilliant' ||
         a.classification === 'great'

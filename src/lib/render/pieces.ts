@@ -138,3 +138,9 @@ export function loadPieceImages(pieceSet: PieceSetId = 'cburnett'): Promise<Piec
   cachedPromises.set(pieceSet, promise);
   return promise;
 }
+
+/** Data-URI for one piece of a set, for use in native <img>/<image> elements (e.g. the Game Review board). */
+export function getPieceDataUri(pieceSet: PieceSetId, key: PieceKey): string {
+  const svgs = PIECE_SET_MAPS[pieceSet] ?? CBURNETT_SVGS;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgs[key] ?? CBURNETT_SVGS[key])}`;
+}
