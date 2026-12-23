@@ -291,8 +291,6 @@ function drawBackground(
     }
     ctx.restore();
   }
-
-  ctx.restore();
 }
 
 function drawEvalBar(
