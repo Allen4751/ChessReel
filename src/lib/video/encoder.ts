@@ -62,6 +62,14 @@ async function getFFmpeg(onLog?: (msg: string) => void): Promise<FFmpeg> {
   }
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.92): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -126,7 +134,12 @@ export async function exportGameToMp4(
       throw new Error('Could not initialize 2D canvas context for video rendering.');
     }
 
-    // 1. Render deterministic frames
+    // 1. Render deterministic frames. Consecutive identical frames (the pauses between moves) are stored
+    //    once and shown for several frames via ffmpeg's concat demuxer. That keeps memory and encode time
+    //    flat even for very slow reels (e.g. 0.05x = 20,000+ frames of mostly still board).
+    const uniqueFrames: Array<{ name: string; frames: number }> = [];
+    let previousJpeg: Uint8Array | null = null;
+
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal?.aborted) {
         throw new DOMException('Export cancelled', 'AbortError');
@@ -136,10 +149,18 @@ export async function exportGameToMp4(
       const frameState = getFrameStateAtTime(timeline, timeMs);
       renderFrame(ctx, width, height, game, timeline, frameState, settings, pieces, logoImage);
 
-      const fileName = `frame_${String(frameIdx).padStart(5, '0')}.jpg`;
       const jpegBytes = await canvasToJpegBytes(canvas, 0.92);
-      await ffmpeg.writeFile(fileName, jpegBytes);
-      writtenFiles.push(fileName);
+      if (previousJpeg && bytesEqual(previousJpeg, jpegBytes)) {
+        uniqueFrames[uniqueFrames.length - 1].frames += 1;
+      } else {
+        const fileName = `frame_${String(uniqueFrames.length).padStart(5, '0')}.jpg`;
+        // writeFile transfers (detaches) the buffer, so keep a copy to compare the next frame against.
+        const comparisonCopy = jpegBytes.slice();
+        await ffmpeg.writeFile(fileName, jpegBytes);
+        writtenFiles.push(fileName);
+        uniqueFrames.push({ name: fileName, frames: 1 });
+        previousJpeg = comparisonCopy;
+      }
 
       if (frameIdx % 5 === 0 || frameIdx === totalFrames - 1) {
         const pct = 8 + Math.round(((frameIdx + 1) / totalFrames) * 54);
@@ -150,6 +171,15 @@ export async function exportGameToMp4(
         });
       }
     }
+
+    // ffconcat playlist: each unique image with its on-screen time; the last file is repeated because the
+    // concat demuxer ignores the final duration.
+    const playlist =
+      'ffconcat version 1.0\n' +
+      uniqueFrames.map((f) => `file '${f.name}'\nduration ${(f.frames / fps).toFixed(6)}\n`).join('') +
+      `file '${uniqueFrames[uniqueFrames.length - 1].name}'\n`;
+    await ffmpeg.writeFile('frames.ffconcat', new TextEncoder().encode(playlist));
+    writtenFiles.push('frames.ffconcat');
 
     // 2. Write synthesized / sampled board sound + background music track if either is enabled
     const hasAudioTrack =
@@ -202,16 +232,18 @@ export async function exportGameToMp4(
 
     const args = hasAudioTrack
       ? [
-          '-framerate',
-          String(fps),
-          '-start_number',
+          '-f',
+          'concat',
+          '-safe',
           '0',
           '-i',
-          'frame_%05d.jpg',
+          'frames.ffconcat',
           '-i',
           'audio.wav',
-          '-r',
-          String(fps),
+          '-vf',
+          `fps=${fps}`,
+          '-frames:v',
+          String(totalFrames),
           '-c:v',
           'libx264',
           '-pix_fmt',
@@ -230,14 +262,16 @@ export async function exportGameToMp4(
           outputName,
         ]
       : [
-          '-framerate',
-          String(fps),
-          '-start_number',
+          '-f',
+          'concat',
+          '-safe',
           '0',
           '-i',
-          'frame_%05d.jpg',
-          '-r',
-          String(fps),
+          'frames.ffconcat',
+          '-vf',
+          `fps=${fps}`,
+          '-frames:v',
+          String(totalFrames),
           '-c:v',
           'libx264',
           '-pix_fmt',
