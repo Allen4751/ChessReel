@@ -6,7 +6,10 @@ import {
   ChevronsRight,
   GraduationCap,
   Lightbulb,
+  Play,
   RefreshCw,
+  RotateCcw,
+  Undo2,
   Volume2,
   VolumeX,
   X,
@@ -27,6 +30,7 @@ import { speakCoachText, stopCoachSpeech } from '../lib/coach/coachVoice';
 import { formatEvalLabel } from '../lib/chess/eval';
 import { getPieceDataUri } from '../lib/render/pieces';
 import { ClassificationBadge } from './ClassificationBadge';
+import { useEnginePlay } from './useEnginePlay';
 
 interface GameReviewScreenProps {
   game: ParsedGame;
@@ -45,6 +49,20 @@ const LIGHT_SQ = '#EEEED2';
 const DARK_SQ = '#769656';
 
 const FILES = 'abcdefgh';
+
+const FEEDBACK_COLOR: Record<string, string> = {
+  best: '#81B64C',
+  good: '#95B776',
+  ok: '#F7C631',
+  bad: '#E8392F',
+  info: '#FFFFFF',
+  over: '#F7C631',
+};
+
+function evalText0(cp: number, mate?: number): string {
+  if (mate !== undefined && mate !== null) return (mate > 0 ? '+' : '-') + 'M' + Math.abs(mate);
+  return (cp > 0 ? '+' : cp < 0 ? '-' : '') + Math.abs(cp / 100).toFixed(1);
+}
 
 function sqToXY(sq: string, flipped: boolean): { x: number; y: number } {
   const file = FILES.indexOf(sq[0]);
@@ -89,6 +107,9 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
   const [showBest, setShowBest] = useState(false);
   const [voiceOn, setVoiceOn] = useState(false);
   const wide = useWideLayout();
+  const play = useEnginePlay();
+  const ps = play.state;
+  const playing = ps.active;
   const total = game.moves.length;
   const moveListRef = useRef<HTMLDivElement>(null);
 
@@ -104,7 +125,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
 
   // Keyboard navigation
   useEffect(() => {
-    if (view !== 'review') return;
+    if (view !== 'review' || playing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') goTo(ply - 1);
       else if (e.key === 'ArrowRight') goTo(ply + 1);
@@ -113,7 +134,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, ply, total, goTo]);
+  }, [view, ply, total, goTo, playing]);
 
   const move = ply > 0 ? game.moves[ply - 1] : null;
   const analysis = ply > 0 ? report.moves[ply] : undefined;
@@ -121,12 +142,12 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
 
   // Speak commentary when enabled
   useEffect(() => {
-    if (!voiceOn || view !== 'review' || !analysis) return;
+    if (!voiceOn || view !== 'review' || !analysis || playing) return;
     void speakCoachText(`${analysis.headline}. ${analysis.explanation}`);
     return () => {
       void stopCoachSpeech();
     };
-  }, [voiceOn, view, analysis]);
+  }, [voiceOn, view, analysis, playing]);
   useEffect(() => () => void stopCoachSpeech(), []);
 
   // Keep the active move chip in view
@@ -355,6 +376,49 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
     });
   }
 
+  const playArrows = playing
+    ? ps.hintUci
+      ? [{ from: ps.hintUci.slice(0, 2), to: ps.hintUci.slice(2, 4), color: GREEN }]
+      : []
+    : arrows;
+  const retryTarget = () => {
+    if (!move || !analysis) return undefined;
+    const moverCp = move.color === 'w' ? analysis.evalBeforeCp : -analysis.evalBeforeCp;
+    return {
+      bestUci: analysis.bestMoveUci,
+      bestSan: analysis.bestMoveSan,
+      bestWinPct: cpToWinChance(moverCp),
+    };
+  };
+  const startRetry = () => {
+    if (!move) return;
+    void stopCoachSpeech();
+    setShowBest(false);
+    play.start(move.fenBefore, retryTarget());
+    setFlipped(move.color === 'b');
+  };
+  const startPlayFromHere = () => {
+    void stopCoachSpeech();
+    setShowBest(false);
+    const fen = move ? move.fenAfter : game.initialFen;
+    play.start(fen);
+    const turn = fen.split(' ')[1];
+    setFlipped(turn === 'b');
+  };
+
+  const dispCp = playing ? ps.evalCp ?? evalCp : evalCp;
+  const dispMate = playing ? ps.evalMate : evalMate;
+  const dispWhiteWin = playing
+    ? dispMate !== undefined && dispMate !== null
+      ? dispMate > 0 ? 100 : 0
+      : cpToWinChance(dispCp)
+    : whiteWin;
+  const dispEvalText = playing
+    ? ps.evalCp === null && ps.evalMate === null
+      ? evalText0(evalCp)
+      : evalText0(dispCp, dispMate ?? undefined)
+    : '';
+
   const evalLabel = formatEvalLabel(
     evalCp,
     evalMate !== undefined && evalMate !== null ? evalMate : undefined,
@@ -377,6 +441,7 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
           type="button"
           onClick={() => {
             void stopCoachSpeech();
+            play.exit();
             setView('summary');
           }}
           className="flex items-center gap-1 pr-2 h-10 rounded-lg cursor-pointer hover:bg-white/10 font-semibold text-sm"
@@ -418,7 +483,19 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
             style={{ background: CARD_HI }}
             aria-live="polite"
           >
-            {analysis && style ? (
+            {playing ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-[17px] leading-tight" style={{ color: FEEDBACK_COLOR[ps.feedback?.kind ?? 'info'] }}>
+                    {ps.thinking ? 'Engine is thinking…' : ps.feedback?.title ?? 'Your turn'}
+                  </span>
+                  <span className="ml-auto text-[11px] font-bold px-2 py-0.5 rounded-md shrink-0" style={{ background: '#fff', color: '#262421' }}>
+                    {dispEvalText}
+                  </span>
+                </div>
+                {!ps.thinking && <p className="mt-1 text-[13.5px] leading-snug text-white/85">{ps.feedback?.text}</p>}
+              </>
+            ) : analysis && style ? (
               <>
                 <div className="flex items-center gap-2">
                   <ClassificationBadge cls={analysis.classification} size={22} />
@@ -453,17 +530,20 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
         >
           <PlayerBar name={topName} elo={topElo} white={topIsWhite} />
           <div className="flex gap-1.5 my-1">
-            <EvalBar whiteWin={whiteWin} flipped={flipped} label={evalText} />
+            <EvalBar whiteWin={dispWhiteWin} flipped={flipped} label={playing ? dispEvalText : evalText} />
             <Board
-              board={board}
+              board={playing ? ps.board : board}
               pieceSet="cburnett"
               flipped={flipped}
-              from={move?.from}
-              to={move?.to}
-              markColor={emphasize ? style?.color : undefined}
-              badgeCls={cls}
-              arrows={arrows}
-              check={move?.checkedKingCoord ?? null}
+              from={playing ? ps.from : move?.from}
+              to={playing ? ps.to : move?.to}
+              markColor={!playing && emphasize ? style?.color : undefined}
+              badgeCls={playing ? null : cls}
+              arrows={playArrows}
+              check={playing ? ps.check : move?.checkedKingCoord ?? null}
+              selected={playing ? ps.selected : null}
+              dots={playing ? ps.dots : []}
+              onSquare={playing ? play.tapSquare : undefined}
             />
           </div>
           <PlayerBar name={botName} elo={botElo} white={!topIsWhite} />
@@ -489,7 +569,8 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
               type="button"
               data-active={active}
               onClick={() => goTo(m.ply)}
-              className="shrink-0 inline-flex items-center gap-1 h-8 px-2 rounded-md text-[13px] font-semibold cursor-pointer"
+              disabled={playing}
+              className="shrink-0 inline-flex items-center gap-1 h-8 px-2 rounded-md text-[13px] font-semibold cursor-pointer disabled:opacity-40"
               style={{
                 background: active ? '#fff' : 'transparent',
                 color: active ? '#262421' : '#ddd',
@@ -508,6 +589,41 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
         className={`shrink-0 px-2 pt-1 pb-[max(10px,env(safe-area-inset-bottom))] ${wide ? 'rounded-xl' : ''}`}
         style={{ background: CARD, ...(wide ? { gridColumn: 2, gridRow: 3 } : { gridRow: 4 }) }}
       >
+        {playing ? (
+          <div className="flex gap-1.5 mb-1">
+            <button type="button" onClick={play.undo} disabled={ps.thinking || ps.moveCount === 0} className="h-11 flex-1 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-30" style={{ background: CARD_HI }}>
+              <Undo2 className="w-4 h-4" /> Undo
+            </button>
+            <button type="button" onClick={play.reset} className="h-11 flex-1 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer" style={{ background: CARD_HI }}>
+              <RotateCcw className="w-4 h-4" /> Reset
+            </button>
+            <button type="button" onClick={play.hint} disabled={ps.thinking || ps.over} className="h-11 flex-1 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-30" style={{ background: ps.hintUci ? GREEN : CARD_HI }}>
+              <Lightbulb className="w-4 h-4" /> Hint
+            </button>
+            <button type="button" onClick={() => setFlipped((v) => !v)} aria-label="Flip board" className="h-11 w-11 rounded-lg flex items-center justify-center cursor-pointer" style={{ background: CARD_HI }}>
+              <RefreshCw className="w-5 h-5" />
+            </button>
+          </div>
+        ) : (
+          <>
+            {move && (
+              <div className="flex gap-1.5 mb-1.5">
+                <button
+                  type="button"
+                  onClick={isBadMove ? startRetry : startPlayFromHere}
+                  className="h-11 flex-1 rounded-xl text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                  style={{ background: GREEN, boxShadow: '0 3px 0 #5D8A33' }}
+                >
+                  {isBadMove ? <RotateCcw className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                  {isBadMove ? 'Retry' : 'Play from here'}
+                </button>
+                {isBadMove && (
+                  <button type="button" onClick={startPlayFromHere} className="h-11 px-3 rounded-xl text-sm font-bold cursor-pointer" style={{ background: CARD_HI }}>
+                    Play on
+                  </button>
+                )}
+              </div>
+            )}
         <div className="flex gap-1.5 mb-1">
           <button
             type="button"
@@ -541,20 +657,28 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
             <RefreshCw className="w-5 h-5" />
           </button>
         </div>
+          </>
+        )}
+        {playing ? (
+          <button type="button" onClick={play.exit} className="w-full h-11 rounded-xl text-[15px] font-extrabold cursor-pointer" style={{ background: '#fff', color: '#262421' }}>
+            Back to review
+          </button>
+        ) : (
         <div className="flex">
-          <button type="button" className={btn} disabled={ply === 0} onClick={() => goTo(0)} aria-label="First move">
+          <button type="button" className={btn} disabled={playing || ply === 0} onClick={() => goTo(0)} aria-label="First move">
             <ChevronsLeft className="w-7 h-7" />
           </button>
-          <button type="button" className={btn} disabled={ply === 0} onClick={() => goTo(ply - 1)} aria-label="Previous move">
+          <button type="button" className={btn} disabled={playing || ply === 0} onClick={() => goTo(ply - 1)} aria-label="Previous move">
             <ChevronLeft className="w-8 h-8" />
           </button>
-          <button type="button" className={btn} disabled={ply === total} onClick={() => goTo(ply + 1)} aria-label="Next move">
+          <button type="button" className={btn} disabled={playing || ply === total} onClick={() => goTo(ply + 1)} aria-label="Next move">
             <ChevronRight className="w-8 h-8" />
           </button>
-          <button type="button" className={btn} disabled={ply === total} onClick={() => goTo(total)} aria-label="Last move">
+          <button type="button" className={btn} disabled={playing || ply === total} onClick={() => goTo(total)} aria-label="Last move">
             <ChevronsRight className="w-7 h-7" />
           </button>
         </div>
+        )}
       </div>
       </div>
     </div>
@@ -601,9 +725,12 @@ interface BoardProps {
   badgeCls: CoachClassification | null;
   arrows: { from: string; to: string; color: string }[];
   check: { row: number; col: number } | null;
+  selected?: string | null;
+  dots?: string[];
+  onSquare?: (sq: string) => void;
 }
 
-const Board: React.FC<BoardProps> = ({ board, pieceSet, flipped, from, to, markColor, badgeCls, arrows, check }) => {
+const Board: React.FC<BoardProps> = ({ board, pieceSet, flipped, from, to, markColor, badgeCls, arrows, check, selected, dots, onSquare }) => {
   const pieces: { key: PieceKey; x: number; y: number; id: string }[] = [];
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
@@ -637,6 +764,7 @@ const Board: React.FC<BoardProps> = ({ board, pieceSet, flipped, from, to, markC
         {fromXY && <rect x={fromXY.x} y={fromXY.y} width="1" height="1" fill={markColor ?? '#F7F769'} opacity={markColor ? 0.5 : 0.55} />}
         {toXY && <rect x={toXY.x} y={toXY.y} width="1" height="1" fill={markColor ?? '#F7F769'} opacity={markColor ? 0.7 : 0.7} />}
         {kingXY && <circle cx={kingXY.x + 0.5} cy={kingXY.y + 0.5} r="0.5" fill="#E8392F" opacity="0.55" />}
+        {selected && (() => { const q = sqToXY(selected, flipped); return <rect x={q.x} y={q.y} width="1" height="1" fill="#F7F769" opacity="0.6" />; })()}
         {/* coordinates */}
         {Array.from({ length: 8 }, (_, i) => {
           const file = flipped ? FILES[7 - i] : FILES[i];
@@ -659,6 +787,16 @@ const Board: React.FC<BoardProps> = ({ board, pieceSet, flipped, from, to, markC
             style={{ pointerEvents: 'none' }}
           />
         ))}
+        {(dots ?? []).map((d) => {
+          const q = sqToXY(d, flipped);
+          const [file, rank] = [FILES.indexOf(d[0]), Number(d[1])];
+          const occupied = !!board[8 - rank]?.[file];
+          return occupied ? (
+            <circle key={d} cx={q.x + 0.5} cy={q.y + 0.5} r="0.46" fill="none" stroke="#000" strokeOpacity="0.25" strokeWidth="0.09" style={{ pointerEvents: 'none' }} />
+          ) : (
+            <circle key={d} cx={q.x + 0.5} cy={q.y + 0.5} r="0.17" fill="#000" fillOpacity="0.25" style={{ pointerEvents: 'none' }} />
+          );
+        })}
         {arrows.map((a, i) => {
           const f = sqToXY(a.from, flipped);
           const t = sqToXY(a.to, flipped);
@@ -676,6 +814,14 @@ const Board: React.FC<BoardProps> = ({ board, pieceSet, flipped, from, to, markC
               markerEnd="url(#rv-arrow)"
             />
           );
+        })}
+        {onSquare && Array.from({ length: 64 }, (_, i) => {
+          const x = i % 8;
+          const y = Math.floor(i / 8);
+          const file = flipped ? 7 - x : x;
+          const rank = flipped ? y + 1 : 8 - y;
+          const sq = `${FILES[file]}${rank}`;
+          return <rect key={`t${i}`} x={x} y={y} width="1" height="1" fill="transparent" style={{ cursor: 'pointer' }} onClick={() => onSquare(sq)} />;
         })}
       </svg>
       {toXY && badgeCls && (
