@@ -68,6 +68,8 @@ export interface ParsedMove {
   captured?: PieceType;
   promotion?: PieceType;
   isCastle: boolean;
+  /** Chess960 only: where the rook starts and ends when castling. */
+  castleRook?: { from: string; to: string };
   isEnPassant: boolean;
   isCapture: boolean;
   isCheck: boolean;

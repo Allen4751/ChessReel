@@ -1,3 +1,4 @@
+import { isChess960Pgn, parseChess960, Replay960 } from './chess960';
 import { Chess } from 'chess.js';
 import { computeMaterialState, evaluateBoardCp } from './eval';
 import { detectOpeningFromMoves } from './openings';
@@ -129,7 +130,7 @@ export function fenToBoardGrid(fen: string): BoardGrid {
   );
 }
 
-function findCheckedKing(chess: Chess): { row: number; col: number } | null {
+function findCheckedKing(chess: Pick<Chess, 'inCheck' | 'turn' | 'board'>): { row: number; col: number } | null {
   if (!chess.inCheck()) return null;
   const turn = chess.turn();
   const grid = chess.board();
@@ -306,31 +307,54 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
     throw new Error('Please paste a PGN or import a game URL to continue.');
   }
 
-  const parser = new Chess();
-  try {
-    parser.loadPgn(cleaned, { strict: false });
-  } catch {
-    throw new Error(
-      'Could not parse this PGN. Please verify that the moves are valid standard algebraic notation.',
-    );
-  }
-
-  const verboseMoves = parser.history({ verbose: true });
-  if (verboseMoves.length === 0) {
-    throw new Error('No chess moves were found in this PGN.');
-  }
-
-  // Extract comments keyed by FEN
+  const is960 = isChess960Pgn(cleaned);
+  let verboseMoves: { san: string }[];
+  let headers: Record<string, string>;
+  let initialFen: string;
+  let replay: Pick<Chess, 'fen' | 'isCheckmate' | 'inCheck' | 'turn' | 'board'> & {
+    move: (san: string) => any;
+  };
   const commentMap = new Map<string, string>();
-  for (const item of parser.getComments()) {
-    commentMap.set(item.fen, item.comment);
+
+  if (is960) {
+    let data;
+    try {
+      data = parseChess960(cleaned);
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not parse this Chess960 game. Please verify the PGN.',
+      );
+    }
+    if (data.steps.length === 0) throw new Error('No chess moves were found in this PGN.');
+    verboseMoves = data.steps;
+    headers = data.headers;
+    initialFen = data.initialFen;
+    for (const st of data.steps) if (st.comment) commentMap.set(st.fenAfter, st.comment);
+    replay = new Replay960(data) as any;
+  } else {
+    const parser = new Chess();
+    try {
+      parser.loadPgn(cleaned, { strict: false });
+    } catch {
+      throw new Error(
+        'Could not parse this PGN. Please verify that the moves are valid standard algebraic notation.',
+      );
+    }
+    verboseMoves = parser.history({ verbose: true });
+    if (verboseMoves.length === 0) {
+      throw new Error('No chess moves were found in this PGN.');
+    }
+    for (const item of parser.getComments()) {
+      commentMap.set(item.fen, item.comment);
+    }
+    headers = parser.getHeaders();
+    initialFen = headers.FEN ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    replay = new Chess(initialFen);
   }
 
   const inlineNags = extractInlineNags(cleaned);
-  const headers = parser.getHeaders();
-  const initialFen = headers.FEN ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-
-  const replay = new Chess(initialFen);
   const initialBoard = fenToBoardGrid(initialFen);
   const initialMaterial = computeMaterialState(initialBoard);
   const initialEvalCp = evaluateBoardCp(initialBoard);
@@ -350,7 +374,7 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
     const fenBefore = replay.fen();
     const boardBefore = fenToBoardGrid(fenBefore);
 
-    const executed = replay.move(hm.san);
+    const executed: any = replay.move(hm.san);
     if (!executed) {
       throw new Error(`Invalid move at ply ${i + 1}: ${hm.san}`);
     }
@@ -414,7 +438,7 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
       excitingReason = 'Checkmate';
     } else if (isPromotion) {
       excitingReason = 'Promotion';
-    } else if (isCapture && executed.captured && PIECE_VALUES[executed.captured] >= 3) {
+    } else if (isCapture && executed.captured && PIECE_VALUES[executed.captured as PieceType] >= 3) {
       excitingReason = isCheck ? 'Capture + Check' : 'Major Capture';
     } else if (isCheck) {
       excitingReason = 'Check';
@@ -441,6 +465,7 @@ export function parsePgnGame(rawPgn: string): ParsedGame {
       captured: executed.captured as PieceType | undefined,
       promotion: executed.promotion as PieceType | undefined,
       isCastle,
+      castleRook: executed.castleRook,
       isEnPassant,
       isCapture,
       isCheck,
