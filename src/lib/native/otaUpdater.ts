@@ -9,6 +9,8 @@ export interface OtaFileEntry {
 }
 
 export interface OtaManifest {
+  /** Bumped only when the native Android shell changes and a new APK is genuinely required. */
+  nativeVersion?: number;
   version: string;
   builtAt: string;
   githubRepo?: string;
@@ -28,8 +30,7 @@ export interface OtaCheckResult {
   message?: string;
 }
 
-const DEFAULT_LIVE_APP_URL =
-  'https://ais-pre-jo2b4glc2qcy6ba2wvnauq-761518155838.europe-west2.run.app';
+const DEFAULT_LIVE_APP_URL = 'https://chessreel.netlify.app';
 
 const OTA_ORIGIN_STORAGE_KEY = 'chessreel_ota_origin_v1';
 const PENDING_PERSIST_KEY = 'chessreel_pending_persist_ota_v1';
@@ -193,21 +194,18 @@ async function checkGitHubReleaseManifest(
 
     if (!remote || typeof remote.version !== 'string') return null;
 
-    const remoteNewerBuild =
-      typeof remote.buildNumber === 'number' &&
-      typeof localManifest?.buildNumber === 'number' &&
-      remote.buildNumber > localManifest.buildNumber;
-
-    if (remoteNewerBuild || (localManifest?.version && remote.version !== localManifest.version)) {
+    // Only ask for a reinstall when the native Android shell itself changed.
+    // Everything else (screens, logic, styles) is delivered in-app by the web update below.
+    const remoteNative = remote.nativeVersion ?? 1;
+    const localNative = localManifest?.nativeVersion ?? 1;
+    if (remoteNative > localNative) {
       return {
         status: 'apk-available',
         localVersion: localManifest?.version,
         remoteVersion: remote.version,
         builtAt: remote.builtAt,
         apkDownloadUrl: apkUrl,
-        message: remote.buildNumber
-          ? `New GitHub build #${remote.buildNumber} ready to install.`
-          : `New GitHub update v${remote.version} ready to install.`,
+        message: 'This update changes the Android app itself, so it needs a one-time install.',
       };
     }
     return null;
