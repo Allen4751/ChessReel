@@ -2,10 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CoachReviewPanel } from './components/CoachReviewPanel';
 import { CustomizePanel } from './components/CustomizePanel';
 import { GameImporter } from './components/GameImporter';
-import { HowItWorks } from './components/HowItWorks';
-import { LandingHero } from './components/LandingHero';
 import { MobileStudioShell } from './components/MobileStudioShell';
-import { Navbar } from './components/Navbar';
 import { ReelPreview } from './components/ReelPreview';
 import { SavedProjectsModal } from './components/SavedProjectsModal';
 import { setCustomMusicData } from './lib/audio/music';
@@ -753,118 +750,6 @@ export default function App() {
           setReviewMode((prev) => (typeof next === 'boolean' ? next : !prev))
         }
       />
-
-      {/* Full Desktop Studio (>= 1024px) */}
-      <div className="hidden lg:flex lg:flex-col lg:min-h-screen">
-        <Navbar
-          savedCount={savedProjects.length + cachedVideos.length}
-          onJumpToStudio={scrollToStudio}
-          onOpenSaved={() => setIsSavedModalOpen(true)}
-        />
-
-        <LandingHero
-          onSelectPreset={handleSelectPreset}
-          onStartCustom={scrollToStudio}
-        />
-
-        <main
-          ref={studioRef}
-          id="studio"
-          className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8"
-        >
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left / Main Column: Importer + Preview + Coach Review */}
-            <div className="lg:col-span-8 space-y-6">
-              <div id="presets" className="scroll-mt-24">
-                <GameImporter
-                  pgnText={pgnText}
-                  onLoadPgn={handleLoadPgn}
-                  error={parseError}
-                  isOnline={isOnline}
-                />
-              </div>
-
-              <ReelPreview
-                game={effectiveGame}
-                settings={settings}
-                onToggleOrientation={() =>
-                  handleSettingsPatch({
-                    orientation: settings.orientation === 'white' ? 'black' : 'white',
-                  })
-                }
-                onToggleSound={() =>
-                  handleSettingsPatch({ soundEnabled: !settings.soundEnabled })
-                }
-                onUpdateMoveOverride={handleUpdateMoveOverride}
-                jumpRequest={jumpRequest}
-                onActivePlyChange={setActivePly}
-                coachReport={coachReport}
-                isCoachAnalyzing={isCoachAnalyzing}
-                reviewMode={reviewMode}
-                onToggleReviewMode={(next) =>
-                  setReviewMode((prev) => (typeof next === 'boolean' ? next : !prev))
-                }
-                onRunCoachReview={() => void handleRunCoachReview()}
-              />
-
-              <CoachReviewPanel
-                game={effectiveGame}
-                report={coachReport}
-                isAnalyzing={isCoachAnalyzing}
-                progress={coachProgress}
-                error={coachError}
-                depthPreset={coachDepthPreset}
-                onChangeDepthPreset={setCoachDepthPreset}
-                onRunReview={() => void handleRunCoachReview()}
-                onCancelReview={handleCancelCoachReview}
-                activePly={activePly}
-                onJumpToPly={handleJumpToPly}
-                coachAppliedToReel={coachAppliedToReel}
-                onApplyToReel={handleApplyCoachToReel}
-                onClearFromReel={handleClearCoachFromReel}
-                onStartGuidedReview={() => {
-                  setReviewMode(true);
-                  if (activePly === null && effectiveGame.moves.length > 0) {
-                    setJumpRequest({ ply: 1, token: Date.now() });
-                  }
-                  studioRef.current?.scrollIntoView({ behavior: 'smooth' });
-                }}
-              />
-            </div>
-
-            {/* Right Column: Customize & Export MP4 */}
-            <div className="lg:col-span-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
-              <CustomizePanel
-                settings={settings}
-                excitingCount={effectiveGame.excitingMovePlies.length}
-                totalMoves={effectiveGame.moves.length}
-                hasClocksInPgn={effectiveGame.metadata.hasClocks}
-                detectedOpening={effectiveGame.metadata.opening}
-                estimatedDurationSec={estimatedDurationSec}
-                exportedMeta={exportedMeta}
-                onChange={handleSettingsPatch}
-                exportProgress={exportProgress}
-                exportError={exportError}
-                exportedVideoUrl={exportedVideoUrl}
-                isExporting={isExporting}
-                onStartExport={handleStartExport}
-                onCancelExport={handleCancelExport}
-                onShareExportedVideo={handleShareExportedVideo}
-                onSaveExportedCopy={handleSaveExportedCopy}
-                shareStatusMessage={shareStatusMessage}
-                onSaveProject={handleSaveProject}
-                onCopyShareLink={handleCopyShareLink}
-                onOpenLibrary={() => setIsSavedModalOpen(true)}
-                cachedVideosCount={cachedVideos.length}
-                justSaved={justSaved}
-                justCopiedLink={justCopiedLink}
-              />
-            </div>
-          </div>
-        </main>
-
-        <HowItWorks />
-      </div>
 
       <SavedProjectsModal
         isOpen={isSavedModalOpen}
