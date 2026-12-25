@@ -148,6 +148,72 @@ async function fetchLocalFileAsBase64(relPath: string): Promise<string | null> {
   }
 }
 
+
+const B64_CHUNK = 3 * 1024 * 1024; // chars per bridge call, multiple of 4
+
+async function writeBase64Chunked(destPath: string, base64: string): Promise<void> {
+  if (base64.length <= B64_CHUNK) {
+    await Filesystem.writeFile({ path: destPath, data: base64, directory: Directory.Data, recursive: true });
+    return;
+  }
+  for (let i = 0; i < base64.length; i += B64_CHUNK) {
+    const part = base64.slice(i, i + B64_CHUNK);
+    if (i === 0) {
+      await Filesystem.writeFile({ path: destPath, data: part, directory: Directory.Data, recursive: true });
+    } else {
+      await Filesystem.appendFile({ path: destPath, data: part, directory: Directory.Data });
+    }
+  }
+}
+
+async function fileAlreadyStaged(destPath: string, size: number): Promise<boolean> {
+  try {
+    const st = await Filesystem.stat({ path: destPath, directory: Directory.Data });
+    return st.size === size;
+  } catch {
+    return false;
+  }
+}
+
+/** Copies an unchanged file into the new bundle without re-downloading it. */
+async function copyUnchangedFile(rel: string, destPath: string, prevBundleRoot: string | null): Promise<boolean> {
+  // 1) Native-side copy from the bundle we are running now (no memory use, instant).
+  if (prevBundleRoot) {
+    try {
+      await Filesystem.copy({
+        from: `${prevBundleRoot}/${rel}`,
+        directory: Directory.Data,
+        to: destPath,
+        toDirectory: Directory.Data,
+      });
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  // 2) First update after install: read it from the APK's own assets, in slices.
+  try {
+    const res = await fetch(`/${rel}`);
+    if (!res.ok) return false;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const sliceBytes = (B64_CHUNK / 4) * 3;
+    for (let i = 0; i < bytes.length; i += sliceBytes) {
+      const part = arrayBufferToBase64(bytes.slice(i, i + sliceBytes).buffer);
+      if (i === 0) {
+        await Filesystem.writeFile({ path: destPath, data: part, directory: Directory.Data, recursive: true });
+      } else {
+        await Filesystem.appendFile({ path: destPath, data: part, directory: Directory.Data });
+      }
+    }
+    if (bytes.length === 0) {
+      await Filesystem.writeFile({ path: destPath, data: '', directory: Directory.Data, recursive: true });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function pruneOldOtaBundles(keepVersion: string): Promise<void> {
   try {
     const listed = await Filesystem.readdir({
@@ -296,25 +362,23 @@ export async function checkAndStageOtaUpdate(): Promise<OtaCheckResult> {
   const bundleRoot = `ota-bundles/${remoteManifest.version}`;
   let changedFilesCount = 0;
 
+  const prevBundleRoot = localVersion ? `ota-bundles/${localVersion}` : null;
+
   for (const file of remoteManifest.files) {
     const cleanRel = file.path.replace(/^\/+/, '');
+    const destPath = `${bundleRoot}/${cleanRel}`;
     const unchanged = localShaByPath.get(cleanRel) === file.sha256;
-    let base64Data: string | null = null;
 
-    if (unchanged) {
-      base64Data = await fetchLocalFileAsBase64(cleanRel);
-    }
-    if (!base64Data) {
-      changedFilesCount++;
-      base64Data = await fetchRemoteFileAsBase64(`${origin}/${cleanRel}`);
+    // Resume support: skip files already staged by an interrupted earlier attempt.
+    if (await fileAlreadyStaged(destPath, file.size)) continue;
+
+    if (unchanged && (await copyUnchangedFile(cleanRel, destPath, prevBundleRoot))) {
+      continue;
     }
 
-    await Filesystem.writeFile({
-      path: `${bundleRoot}/${cleanRel}`,
-      data: base64Data,
-      directory: Directory.Data,
-      recursive: true,
-    });
+    changedFilesCount++;
+    const base64Data = await fetchRemoteFileAsBase64(`${origin}/${cleanRel}`);
+    await writeBase64Chunked(destPath, base64Data);
   }
 
   await Filesystem.writeFile({

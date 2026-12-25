@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -138,6 +138,14 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
   // Start collapsed on portrait phones so the video preview renders at full phone width immediately
   const [sheetSize, setSheetSize] = useState<SheetSize>('collapsed');
   const dragStartYRef = useRef<number | null>(null);
+  const [splitView, setSplitView] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px), (orientation: landscape)');
+    const update = () => setSplitView(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
 
   const totalSavedItems = savedCount + cachedVideosCount;
 
@@ -155,6 +163,10 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
 
   const handleSelectTab = (tab: MobileDrawerTab) => {
     void triggerHapticImpact('light');
+    if (splitView) {
+      setActiveTab(tab);
+      return;
+    }
     if (activeTab === tab && sheetSize !== 'collapsed') {
       setSheetSize('collapsed');
       return;
@@ -206,10 +218,10 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         : 'h-[42dvh] min-h-[220px] max-h-[400px] shrink-0';
 
   return (
-    <div style={{ height: 'var(--app-h, 100dvh)' }} className="lg:hidden flex flex-col bg-[#262421] overflow-hidden select-none">
+    <div style={{ height: 'var(--app-h, 100dvh)' }} className="flex flex-col lg:grid lg:grid-cols-[88px_minmax(0,1fr)_minmax(400px,32vw)] lg:grid-rows-[auto_minmax(0,1fr)] bg-[#262421] overflow-hidden select-none">
       {/* Compact Safe-Area Top Header */}
-      <header className="pt-safe bg-[#262421] border-b border-black/30 shrink-0 z-30">
-        <div className="h-12 landscape:h-10 px-3.5 flex items-center justify-between gap-3">
+      <header className="pt-safe bg-[#262421] border-b border-black/30 shrink-0 z-30 lg:col-span-3">
+        <div className="h-12 landscape:h-10 lg:h-14! px-3.5 lg:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-7 h-7 rounded-lg bg-[#81B64C] flex items-center justify-center shrink-0" aria-hidden="true">
               <Film className="w-4 h-4 text-white" />
@@ -268,10 +280,10 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
       </header>
 
       {/* Responsive Workspace Body: Stacked on Portrait Phones, 2-Column Side-by-Side on Tablets / Landscape */}
-      <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 landscape:grid landscape:grid-cols-12 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 landscape:grid landscape:grid-cols-12 overflow-hidden lg:contents!">
         {/* Pinned Video Preview Stage */}
         <div
-          className={`${previewContainerClass} md:col-span-6 md:h-full md:max-h-none md:min-h-0 md:flex-none landscape:col-span-6 landscape:h-full landscape:max-h-none landscape:min-h-0 landscape:flex-none min-w-0 overflow-hidden`}
+          className={`${previewContainerClass} md:col-span-6 md:h-full md:max-h-none md:min-h-0 md:flex-none lg:h-full! lg:max-h-none! landscape:col-span-6 landscape:h-full landscape:max-h-none landscape:min-h-0 landscape:flex-none lg:col-span-1! lg:col-start-2 lg:row-start-2 lg:bg-[#1f1d1b] min-w-0 min-h-0 overflow-hidden`}
         >
           <ReelPreview
             game={effectiveGame}
@@ -300,7 +312,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         {/* Slide-Up / Side Bottom Drawer */}
         <section
           aria-label="Reel Editor Drawer"
-          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-[#312E2B] rounded-t-3xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-white/10 shadow-[0_-8px_30px_rgba(0,0,0,0.35)] overflow-hidden`}
+          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none lg:col-span-1! lg:col-start-3 lg:row-start-2 min-w-0 min-h-0 flex flex-col bg-[#312E2B] rounded-t-3xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-white/10 shadow-[0_-8px_30px_rgba(0,0,0,0.35)] overflow-hidden`}
         >
           {/* Portrait Grab / Size Toggle Handle */}
           <button
@@ -411,24 +423,24 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
       {/* Fixed Thumb-Zone Bottom Tab Navigation Rail */}
       <nav
         aria-label="Mobile Studio Navigation"
-        className="bg-[#262421] border-t border-black/30 pb-safe shrink-0 z-30"
+        className="bg-[#262421] border-t border-black/30 pb-safe shrink-0 z-30 lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:border-r lg:pb-0"
       >
-        <div className="grid grid-cols-5 h-13 landscape:h-10">
+        <div className="grid grid-cols-5 h-13 landscape:h-10 lg:flex lg:flex-col lg:h-auto! lg:gap-1 lg:p-2 lg:pt-4">
           {tabs.map((tab) => {
             const Icon = tab.icon;
-            const isActive = activeTab === tab.id && sheetSize !== 'collapsed';
+            const isActive = activeTab === tab.id && (splitView || sheetSize !== 'collapsed');
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => handleSelectTab(tab.id)}
-                className={`min-h-[40px] flex flex-col landscape:flex-row items-center justify-center gap-0.5 landscape:gap-1.5 transition-colors cursor-pointer ${
+                className={`min-h-[40px] lg:min-h-[68px] lg:rounded-xl flex flex-col landscape:flex-row lg:flex-col! items-center justify-center gap-0.5 landscape:gap-1.5 lg:gap-1 transition-colors cursor-pointer ${
                   isActive
-                    ? 'text-[#81B64C] font-bold'
+                    ? 'text-[#81B64C] font-bold lg:bg-white/5'
                     : 'text-white/60 hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                <Icon className="w-4 h-4 sm:w-5 sm:h-5 lg:w-6 lg:h-6" />
                 <span className="text-[11px] leading-none whitespace-nowrap">
                   {tab.label}
                 </span>
