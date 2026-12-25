@@ -76,6 +76,9 @@ export default defineConfig(() => {
               bundleHasher.update(`${entry.path}:${entry.size}:${entry.sha256}\n`);
             }
             const manifest = {
+              // Bump only when the native Android shell changes (new plugin, permission, Capacitor upgrade).
+              // Web-only releases update inside the app without reinstalling.
+              nativeVersion: 1,
               version: bundleHasher.digest('hex').slice(0, 12),
               builtAt: new Date().toISOString(),
               ...(process.env.GITHUB_REPOSITORY ? {githubRepo: process.env.GITHUB_REPOSITORY} : {}),
