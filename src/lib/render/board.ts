@@ -232,6 +232,13 @@ function getCastlingRookMove(move: ParsedMove): {
   key: PieceKey;
 } | null {
   if (!move.isCastle) return null;
+  if (move.castleRook) {
+    return {
+      from: squareToCoord(move.castleRook.from),
+      to: squareToCoord(move.castleRook.to),
+      key: `${move.color}R` as PieceKey,
+    };
+  }
   const rank = move.color === 'w' ? '1' : '8';
   const key = `${move.color}R` as PieceKey;
   if (move.to === `g${rank}`) {

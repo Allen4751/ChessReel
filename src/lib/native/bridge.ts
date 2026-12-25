@@ -6,6 +6,7 @@ import { Share } from '@capacitor/share';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { KeepAwake } from '@capacitor-community/keep-awake';
+import { pgnFromRawMoves960 } from '../chess/chess960';
 import { Chess } from 'chess.js';
 
 export function isNativeApp(): boolean {
@@ -418,6 +419,34 @@ function splitMultiPgn(text: string): NonNullable<FetchedGameResult['archiveGame
   });
 }
 
+function tcnPairs(moveList: string): { from: string; to: string; promotion?: 'q' | 'r' | 'b' | 'n' }[] | null {
+  if (!moveList || moveList.length % 2 !== 0) return null;
+  const out: { from: string; to: string; promotion?: 'q' | 'r' | 'b' | 'n' }[] = [];
+  for (let i = 0; i < moveList.length; i += 2) {
+    const c1 = TCN_CHARS.indexOf(moveList[i]);
+    const c2 = TCN_CHARS.indexOf(moveList[i + 1]);
+    if (c1 === -1 || c2 === -1 || c1 > 63) return null;
+    const fromFile = c1 % 8;
+    const fromRank = Math.floor(c1 / 8);
+    const from = `${String.fromCharCode(97 + fromFile)}${fromRank + 1}`;
+    if (c2 > 63) {
+      const promoCode = c2 - 64;
+      const dirCode = promoCode % 3;
+      const fileOffset = dirCode === 1 ? -1 : dirCode === 2 ? 1 : 0;
+      const toRank = fromRank === 6 ? 7 : 0;
+      const toFile = Math.max(0, Math.min(7, fromFile + fileOffset));
+      out.push({
+        from,
+        to: `${String.fromCharCode(97 + toFile)}${toRank + 1}`,
+        promotion: PROMO_PIECES[Math.floor(promoCode / 3)] ?? 'q',
+      });
+    } else {
+      out.push({ from, to: `${String.fromCharCode(97 + (c2 % 8))}${Math.floor(c2 / 8) + 1}` });
+    }
+  }
+  return out;
+}
+
 function decodeTcnToMoves(moveList: string, startFen?: string): Chess | null {
   if (!moveList || moveList.length % 2 !== 0) return null;
   const chess = startFen ? new Chess(startFen) : new Chess();
@@ -771,6 +800,19 @@ async function fetchGameClientSide(
 
     if (payload?.game?.moveList) {
       const headers = payload.game.pgnHeaders ?? {};
+      if (headers.FEN && /[A-Ha-h]/.test(headers.FEN.split(' ')[2] ?? '')) {
+        const pairs = tcnPairs(payload.game.moveList);
+        const pgn960 =
+          pairs &&
+          pgnFromRawMoves960(pairs, headers.FEN, {
+            Event: headers.Event ?? 'Chess.com Chess960',
+            White: headers.White ?? payload.players?.top?.username ?? 'White',
+            Black: headers.Black ?? payload.players?.bottom?.username ?? 'Black',
+            ...(headers.Date ? { Date: headers.Date } : {}),
+            ...(headers.Result ? { Result: headers.Result } : {}),
+          });
+        if (pgn960) return { pgn: pgn960 };
+      }
       const chess = decodeTcnToMoves(payload.game.moveList, headers.FEN);
       if (chess) {
         const top = payload.players?.top;

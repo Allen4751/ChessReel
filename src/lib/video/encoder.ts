@@ -5,6 +5,7 @@ import { acquireExportWakeLock } from '../native/bridge';
 import { buildTimeline, getFrameStateAtTime } from '../render/animator';
 import { getCanvasResolution, loadWatermarkLogo, renderFrame } from '../render/board';
 import { loadPieceImages } from '../render/pieces';
+import { exportWithWebCodecs, webCodecsAvailable } from './webcodecsExport';
 
 export interface ExportProgress {
   stage: 'loading' | 'rendering' | 'encoding' | 'done';
@@ -110,6 +111,96 @@ export async function exportGameToMp4(
   });
 
   const releaseWakeLock = await acquireExportWakeLock();
+
+  const wantsAudio =
+    (settings.soundEnabled && settings.sfxVolume > 0) ||
+    (settings.musicTrack !== 'none' && settings.musicVolume > 0);
+  const buildWav = async (): Promise<Uint8Array> => {
+    if (settings.soundEnabled && settings.sfxVolume > 0) {
+      await ensureSoundPackLoaded(settings.soundPack);
+    }
+    return renderAudioTrackWav(
+      timeline.soundCues,
+      exactVideoDurationMs,
+      {
+        soundEnabled: settings.soundEnabled,
+        soundPack: settings.soundPack,
+        sfxVolume: settings.sfxVolume,
+        musicTrack: settings.musicTrack,
+        musicVolume: settings.musicVolume,
+      },
+      44100,
+    );
+  };
+
+  // Fast path: the device's own H.264 encoder (WebCodecs). Falls back to ffmpeg.wasm if unavailable or failing.
+  if (webCodecsAvailable()) {
+    let fastFfmpegFiles: string[] = [];
+    let fastFfmpeg: FFmpeg | null = null;
+    try {
+      const [pieces, logoImage] = await Promise.all([
+        loadPieceImages(settings.pieceSet),
+        loadWatermarkLogo(settings.watermarkLogoDataUrl),
+      ]);
+      const wav = wantsAudio ? await buildWav() : null;
+      const fast = await exportWithWebCodecs({
+        game,
+        settings,
+        timeline,
+        width,
+        height,
+        totalFrames,
+        fps,
+        pieces,
+        logoImage,
+        wav,
+        onProgress,
+        signal,
+      });
+      if (fast) {
+        let blob = fast.blob;
+        if (wav && !fast.audioIncluded) {
+          // This device cannot encode AAC: copy the finished video stream and add audio with ffmpeg (quick).
+          onProgress({ stage: 'encoding', percent: 95, message: 'Adding sound...' });
+          fastFfmpeg = await getFFmpeg();
+          await fastFfmpeg.writeFile('fast_video.mp4', new Uint8Array(await blob.arrayBuffer()));
+          await fastFfmpeg.writeFile('audio.wav', wav);
+          fastFfmpegFiles = ['fast_video.mp4', 'audio.wav', 'fast_out.mp4'];
+          const code = await fastFfmpeg.exec([
+            '-i', 'fast_video.mp4', '-i', 'audio.wav',
+            '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+            '-shortest', '-movflags', '+faststart', 'fast_out.mp4',
+          ]);
+          if (code !== 0) throw new Error('Audio mux failed');
+          const out = await fastFfmpeg.readFile('fast_out.mp4');
+          const outBytes = out instanceof Uint8Array ? out : new TextEncoder().encode(String(out));
+          const copy = new Uint8Array(outBytes.byteLength);
+          copy.set(outBytes);
+          blob = new Blob([copy.buffer], { type: 'video/mp4' });
+        }
+        onProgress({ stage: 'done', percent: 100, message: 'MP4 ready to download.' });
+        await releaseWakeLock();
+        return blob;
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        await releaseWakeLock();
+        throw err;
+      }
+      console.warn('Fast export failed, falling back to the compatible encoder.', err);
+      onProgress({ stage: 'loading', percent: 6, message: 'Switching to compatible encoder...' });
+    } finally {
+      if (fastFfmpeg) {
+        for (const f of fastFfmpegFiles) {
+          try {
+            await fastFfmpeg.deleteFile(f);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
 
   const writtenFiles: string[] = [];
   let ffmpeg: FFmpeg | null = null;
