@@ -157,6 +157,9 @@ export async function exportGameToMp4(
         onProgress,
         signal,
       });
+      if (!fast) {
+        onProgress({ stage: 'loading', percent: 6, message: 'This device has no fast video encoder. Using slower compatible mode...' });
+      }
       if (fast) {
         let blob = fast.blob;
         if (wav && !fast.audioIncluded) {
@@ -188,7 +191,8 @@ export async function exportGameToMp4(
         throw err;
       }
       console.warn('Fast export failed, falling back to the compatible encoder.', err);
-      onProgress({ stage: 'loading', percent: 6, message: 'Switching to compatible encoder...' });
+      const why = err instanceof Error ? err.message : String(err);
+      onProgress({ stage: 'loading', percent: 6, message: `Fast encoder unavailable (${why.slice(0, 60)}). Using slower compatible mode...` });
     } finally {
       if (fastFfmpeg) {
         for (const f of fastFfmpegFiles) {
@@ -200,6 +204,9 @@ export async function exportGameToMp4(
         }
       }
     }
+  }
+  else {
+    onProgress({ stage: 'loading', percent: 6, message: 'Fast video encoder not supported here. Using slower compatible mode...' });
   }
 
   const writtenFiles: string[] = [];

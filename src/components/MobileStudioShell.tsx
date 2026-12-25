@@ -206,7 +206,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         : 'h-[42dvh] min-h-[220px] max-h-[400px] shrink-0';
 
   return (
-    <div className="lg:hidden h-[100dvh] flex flex-col bg-[#262421] overflow-hidden select-none">
+    <div style={{ height: 'var(--app-h, 100dvh)' }} className="lg:hidden flex flex-col bg-[#262421] overflow-hidden select-none">
       {/* Compact Safe-Area Top Header */}
       <header className="pt-safe bg-[#262421] border-b border-black/30 shrink-0 z-30">
         <div className="h-12 landscape:h-10 px-3.5 flex items-center justify-between gap-3">
