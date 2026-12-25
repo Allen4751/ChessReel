@@ -160,7 +160,9 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
       return;
     }
     setActiveTab(tab);
-    if (sheetSize === 'collapsed') {
+    if (tab === 'import') {
+      setSheetSize('expanded');
+    } else if (sheetSize === 'collapsed') {
       setSheetSize('half');
     }
   };
@@ -193,7 +195,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
     sheetSize === 'collapsed'
       ? 'flex-1 min-h-0'
       : sheetSize === 'expanded'
-        ? 'h-[32dvh] min-h-[180px] max-h-[250px] shrink-0'
+        ? 'h-[30dvh] min-h-[170px] max-h-[250px] shrink-0'
         : 'flex-1 min-h-[250px]';
 
   const drawerContainerClass =
@@ -201,7 +203,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
       ? 'flex-none'
       : sheetSize === 'expanded'
         ? 'flex-1 min-h-0'
-        : 'h-[32dvh] min-h-[185px] max-h-[265px] shrink-0';
+        : 'h-[42dvh] min-h-[220px] max-h-[400px] shrink-0';
 
   return (
     <div className="lg:hidden h-[100dvh] flex flex-col bg-[#262421] overflow-hidden select-none">
@@ -216,7 +218,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
               ChessReel
             </span>
             {!isOnline && (
-              <span className="text-xs font-medium text-amber-700 whitespace-nowrap">
+              <span className="text-xs font-medium text-amber-400 whitespace-nowrap">
                 · Offline
               </span>
             )}
@@ -298,7 +300,7 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
         {/* Slide-Up / Side Bottom Drawer */}
         <section
           aria-label="Reel Editor Drawer"
-          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-white rounded-t-3xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-gray-200 shadow-[0_-8px_30px_rgba(0,0,0,0.35)] overflow-hidden`}
+          className={`${drawerContainerClass} md:col-span-6 md:h-full md:max-h-none landscape:col-span-6 landscape:h-full landscape:max-h-none min-w-0 flex flex-col bg-[#312E2B] rounded-t-3xl md:rounded-none landscape:rounded-none md:border-l landscape:border-l border-white/10 shadow-[0_-8px_30px_rgba(0,0,0,0.35)] overflow-hidden`}
         >
           {/* Portrait Grab / Size Toggle Handle */}
           <button
@@ -307,17 +309,17 @@ export const MobileStudioShell: React.FC<MobileStudioShellProps> = ({
             onTouchStart={handleHandleTouchStart}
             onTouchEnd={handleHandleTouchEnd}
             aria-label="Toggle preview and drawer height"
-            className="md:hidden landscape:hidden w-full py-1.5 px-4 flex items-center justify-between border-b border-gray-100 bg-white shrink-0 cursor-pointer"
+            className="md:hidden landscape:hidden w-full py-1.5 px-4 flex items-center justify-between border-b border-white/10 bg-[#312E2B] shrink-0 cursor-pointer"
           >
-            <span className="text-[11px] font-semibold text-gray-600 capitalize">
+            <span className="text-[11px] font-semibold text-white/70 capitalize">
               {sheetSize === 'collapsed'
                 ? 'Customize Reel'
                 : activeTab === 'audio'
                   ? 'Pace & SFX'
                   : activeTab}
             </span>
-            <span className="w-10 h-1 rounded-full bg-gray-300" />
-            <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-0.5">
+            <span className="w-10 h-1 rounded-full bg-white/25" />
+            <span className="text-[11px] font-medium text-[#9ccc65] flex items-center gap-0.5">
               {sheetSize === 'collapsed' ? (
                 <>
                   <ChevronUp className="w-3.5 h-3.5" />

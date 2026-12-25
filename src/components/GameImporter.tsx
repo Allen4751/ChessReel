@@ -154,124 +154,134 @@ export const GameImporter: React.FC<GameImporterProps> = ({
 
   const combinedError = fetchError || error;
 
+  const field =
+    'w-full min-h-[52px] rounded-xl border border-white/10 bg-[#262421] px-3.5 text-[15px] text-white placeholder:text-white/35 focus:border-[#81B64C] focus:outline-none focus:ring-2 focus:ring-[#81B64C]/30';
+
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        const clean = extractChessUrl(text) || text.trim();
+        setGameUrl(clean);
+        setNeedsUsernameForGame(null);
+        if (isChessPlatformUrl(text)) void runRemoteFetch(clean, lookupUsername);
+      }
+    } catch {
+      setFetchError('Could not read the clipboard. Long-press the box and choose Paste instead.');
+    }
+  };
+
+  const loadPreset = (preset: (typeof PRESET_GAMES)[number]) => {
+    setInputMode('paste');
+    setDraftPgn(preset.pgn);
+    setFetchError(null);
+    finishLoad(preset.pgn);
+  };
+
   return (
-    <div className={compact ? 'space-y-4' : 'bg-white border border-gray-200 rounded-xl p-5'}>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-        <div>
-          <h2 className="text-base font-bold text-gray-900">
-            {compact ? 'Import Chess Game' : '1. Import Game'}
+    <section
+      className={`@container text-white ${compact ? '' : 'rounded-2xl border border-white/10 bg-[#312E2B] p-4 sm:p-5'}`}
+      aria-label="Import a game"
+    >
+      <div className="flex flex-col gap-3 @md:flex-row @md:items-center @md:justify-between mb-4">
+        <div className="min-w-0">
+          <h2 className="text-lg font-extrabold leading-tight">
+            {compact ? 'Import a game' : '1. Import a game'}
           </h2>
-          <p className="text-xs text-gray-500 mt-0.5">
+          <p className="text-[13px] text-white/55 mt-0.5">
             {isOnline
-              ? 'Paste PGN, Lichess/Chess.com link, or Chess.com username'
-              : 'Offline mode · Paste PGN, open .pgn file, or pick a classic game'}
+              ? 'Paste a Lichess or Chess.com link, or paste a PGN.'
+              : 'You are offline. Paste a PGN, open a .pgn file, or pick a classic game.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-gray-100 rounded-lg">
-          <button
-            type="button"
-            onClick={() => {
-              setInputMode('url');
-              setFetchError(null);
-            }}
-            className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              inputMode === 'url'
-                ? 'bg-white text-gray-900 shadow-xs'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            {!isOnline && <WifiOff className="w-3 h-3 text-amber-600" />}
-            Game link
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setInputMode('paste');
-              setFetchError(null);
-              setNeedsUsernameForGame(null);
-            }}
-            className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              inputMode === 'paste'
-                ? 'bg-white text-gray-900 shadow-xs'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            Paste PGN
-          </button>
+        <div role="tablist" aria-label="Import method" className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#262421] @md:w-64 shrink-0">
+          {([
+            ['url', 'Game link'],
+            ['paste', 'Paste PGN'],
+          ] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={inputMode === mode}
+              onClick={() => {
+                setInputMode(mode);
+                setFetchError(null);
+                if (mode === 'paste') setNeedsUsernameForGame(null);
+              }}
+              className={`min-h-[44px] rounded-lg text-sm font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors ${
+                inputMode === mode ? 'bg-[#3C3935] text-white shadow-sm' : 'text-white/55 hover:text-white'
+              }`}
+            >
+              {mode === 'url' && !isOnline && <WifiOff className="w-3.5 h-3.5 text-amber-400" />}
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
       <form onSubmit={handleImportSubmit} className="space-y-3" noValidate>
         {inputMode === 'paste' ? (
-          <div>
-            <textarea
-              value={draftPgn}
-              onChange={(e) => setDraftPgn(e.target.value)}
-              rows={compact ? 4 : 5}
-              placeholder='[White "Carlsen"]&#10;[Black "Nakamura"]&#10;1. e4 e5 2. Nf3 Nc6 3. Bb5 ...'
-              className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2.5 text-xs font-mono text-gray-900 placeholder:text-gray-400 focus:border-emerald-700 focus:bg-white focus:outline-none"
-            />
-          </div>
+          <textarea
+            value={draftPgn}
+            onChange={(e) => setDraftPgn(e.target.value)}
+            rows={compact ? 5 : 6}
+            aria-label="PGN text"
+            placeholder={'[White "Carlsen"]\n[Black "Nakamura"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 ...'}
+            className={`${field} py-3 font-mono text-[13px] leading-snug resize-y min-h-[140px]`}
+          />
         ) : (
-          <div className="space-y-2.5">
-            <div className="relative">
-              <Link2 className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={gameUrl}
-                onChange={(e) => {
-                  setGameUrl(e.target.value);
-                  setNeedsUsernameForGame(null);
-                }}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData.getData('text');
-                  if (pasted && isChessPlatformUrl(pasted)) {
-                    e.preventDefault();
-                    const clean = extractChessUrl(pasted) || pasted.trim();
-                    setGameUrl(clean);
+          <div className="space-y-3">
+            <div className="flex flex-col gap-2 @md:flex-row">
+              <div className="relative flex-1 min-w-0">
+                <Link2 className="w-4 h-4 text-white/35 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={gameUrl}
+                  aria-label="Game link or username"
+                  onChange={(e) => {
+                    setGameUrl(e.target.value);
                     setNeedsUsernameForGame(null);
-                    void runRemoteFetch(clean, lookupUsername);
-                  }
-                }}
-                placeholder="Paste a Chess.com or Lichess link, or a username"
-                className="w-full min-h-[48px] rounded-xl border border-gray-300 bg-gray-50 pl-9 pr-24 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-emerald-700 focus:bg-white focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const text = await navigator.clipboard.readText();
-                    if (text) {
-                      const clean = extractChessUrl(text) || text.trim();
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (pasted && isChessPlatformUrl(pasted)) {
+                      e.preventDefault();
+                      const clean = extractChessUrl(pasted) || pasted.trim();
                       setGameUrl(clean);
                       setNeedsUsernameForGame(null);
-                      if (isChessPlatformUrl(text)) void runRemoteFetch(clean, lookupUsername);
+                      void runRemoteFetch(clean, lookupUsername);
                     }
-                  } catch {
-                    setFetchError('Could not read the clipboard. Long-press the box and choose Paste instead.');
-                  }
-                }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 px-3 rounded-lg bg-white border border-gray-300 text-xs font-semibold text-gray-800 inline-flex items-center gap-1.5 cursor-pointer active:bg-gray-100"
+                  }}
+                  placeholder="Game link or Chess.com username"
+                  className={`${field} pl-10`}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={pasteFromClipboard}
+                className="min-h-[52px] px-5 rounded-xl bg-[#3C3935] hover:bg-[#46423E] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition"
               >
-                <ClipboardPaste className="w-3.5 h-3.5" />
+                <ClipboardPaste className="w-4 h-4" />
                 Paste
               </button>
             </div>
 
             {needsUsernameForGame && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 space-y-2">
-                <label className="block text-xs font-semibold text-amber-900">
-                  Chess.com username (either player in game #{needsUsernameForGame})
+              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 space-y-2">
+                <label htmlFor="ci-username" className="block text-[13px] font-semibold text-amber-200">
+                  Chess.com needs a username to find game #{needsUsernameForGame}. Enter either player.
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col gap-2 @md:flex-row">
                   <div className="relative flex-1">
-                    <User className="w-3.5 h-3.5 text-amber-700 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <User className="w-4 h-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      id="ci-username"
                       type="text"
                       autoCapitalize="none"
                       autoCorrect="off"
@@ -279,33 +289,34 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                       value={lookupUsername}
                       onChange={(e) => setLookupUsername(e.target.value)}
                       placeholder="e.g. hikaru"
-                      className="w-full min-h-[38px] rounded-md border border-amber-300 bg-white pl-8 pr-2.5 text-xs text-gray-900 focus:border-emerald-700 focus:outline-none"
+                      className={`${field} pl-10`}
                     />
                   </div>
                   <button
                     type="button"
                     disabled={isFetching || !lookupUsername.trim()}
                     onClick={() => void runRemoteFetch(gameUrl, lookupUsername)}
-                    className="min-h-[38px] px-3.5 rounded-md bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    className="min-h-[52px] px-5 rounded-xl bg-[#81B64C] text-white text-sm font-extrabold disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
-                    Find Game
+                    Find game
                   </button>
                 </div>
               </div>
             )}
 
-            <p className="text-xs text-gray-500">
-              Works with Lichess links, Chess.com links (including mobile share text), profile links (<span className="font-mono">lichess.org/@/name</span>), or just type a Chess.com username to browse recent games.
+            <p className="text-[12.5px] leading-relaxed text-white/45">
+              Works with Lichess and Chess.com game links, Lichess profile links, or just a Chess.com username to browse recent games.
             </p>
           </div>
         )}
 
         {archiveGames.length > 0 && (
-          <div className="border border-gray-200 rounded-lg p-2.5 bg-gray-50">
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-              Select game from recent history ({archiveGames.length} games)
+          <div className="rounded-xl bg-[#262421] p-3">
+            <label htmlFor="ci-archive" className="block text-[13px] font-semibold text-white/70 mb-1.5">
+              Recent games ({archiveGames.length})
             </label>
             <select
+              id="ci-archive"
               onChange={(e) => {
                 const chosen = archiveGames[Number(e.target.value)];
                 if (chosen) {
@@ -313,7 +324,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
                   finishLoad(chosen.pgn);
                 }
               }}
-              className="w-full min-h-[40px] rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+              className="w-full min-h-[48px] rounded-lg border border-white/10 bg-[#312E2B] px-3 text-sm text-white"
             >
               {archiveGames.map((g, idx) => (
                 <option key={g.url || idx} value={idx}>
@@ -325,101 +336,61 @@ export const GameImporter: React.FC<GameImporterProps> = ({
         )}
 
         {fetchNotice && !combinedError && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          <div className="rounded-xl border border-[#81B64C]/40 bg-[#81B64C]/10 px-3.5 py-2.5 text-[13px] text-[#B7DB8F]">
             {fetchNotice}
           </div>
         )}
 
         {combinedError && (
-          <div
-            role="alert"
-            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
-          >
+          <div role="alert" className="rounded-xl border border-red-400/40 bg-red-500/10 px-3.5 py-2.5 text-[13px] text-red-200">
             {combinedError}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors cursor-pointer whitespace-nowrap shrink-0">
-              <FileUp className="w-3.5 h-3.5" />
-              Upload .pgn
-              <input
-                type="file"
-                accept=".pgn,text/plain"
-                onChange={handleFileUpload}
-                className="sr-only"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                const next = PRESET_GAMES[1];
-                setInputMode('paste');
-                setDraftPgn(next.pgn);
-                setFetchError(null);
-                finishLoad(next.pgn);
-              }}
-              className="min-h-[44px] px-3 py-2 text-xs font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Sample PGN
-            </button>
-          </div>
+        <button
+          type="submit"
+          disabled={isFetching}
+          className="w-full inline-flex items-center justify-center gap-2 min-h-[56px] px-6 text-base font-extrabold text-white bg-[#81B64C] rounded-xl shadow-[0_4px_0_#5C8A32] hover:bg-[#76A843] active:translate-y-[2px] active:shadow-[0_2px_0_#5C8A32] disabled:opacity-60 transition cursor-pointer"
+        >
+          {isFetching ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Fetching…
+            </>
+          ) : (
+            'Load game'
+          )}
+        </button>
 
-          <button
-            type="submit"
-            disabled={isFetching}
-            className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-2 text-sm font-extrabold text-white bg-[#81B64C] rounded-xl shadow-[0_3px_0_#5C8A32] hover:bg-[#76A843] active:translate-y-[2px] active:shadow-[0_1px_0_#5C8A32] disabled:opacity-60 transition cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {isFetching ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Fetching...
-              </>
-            ) : inputMode === 'url' ? (
-              'Load game'
-            ) : (
-              'Load Game'
-            )}
-          </button>
+        <div className="flex items-center justify-center">
+          <label className="inline-flex items-center gap-2 min-h-[44px] px-4 text-sm font-semibold text-white/70 hover:text-white rounded-lg hover:bg-white/5 cursor-pointer">
+            <FileUp className="w-4 h-4" />
+            Open a .pgn file
+            <input type="file" accept=".pgn,text/plain" onChange={handleFileUpload} className="sr-only" />
+          </label>
         </div>
       </form>
 
-      {compact && (
-        <div className="pt-3 border-t border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-semibold text-gray-700">
-              Offline Classic Master Games
-            </span>
-            <span className="text-[11px] text-gray-500">Ready offline</span>
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {PRESET_GAMES.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  setInputMode('paste');
-                  setDraftPgn(preset.pgn);
-                  setFetchError(null);
-                  finishLoad(preset.pgn);
-                }}
-                className="shrink-0 w-48 text-left p-2.5 rounded-xl border border-gray-200 bg-gray-50 active:bg-emerald-50 hover:border-emerald-600 transition-colors cursor-pointer"
-              >
-                <div className="text-xs font-bold text-gray-900 truncate">
-                  {preset.title}
-                </div>
-                <div className="text-[11px] text-gray-600 truncate mt-0.5">
-                  {preset.subtitle}
-                </div>
-                <div className="text-[10px] font-mono text-gray-400 mt-1">
-                  {preset.year} · Offline ready
-                </div>
-              </button>
-            ))}
-          </div>
+      <div className="mt-4 pt-4 border-t border-white/10">
+        <div className="flex items-baseline justify-between mb-2.5">
+          <h3 className="text-sm font-bold text-white/85">Classic games</h3>
+          <span className="text-[11px] text-white/40">Work offline</span>
         </div>
-      )}
-    </div>
+        <div className="grid grid-cols-1 @sm:grid-cols-2 gap-2">
+          {PRESET_GAMES.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => loadPreset(preset)}
+              className="text-left p-3 rounded-xl bg-[#262421] hover:bg-[#3C3935] active:scale-[0.99] transition cursor-pointer min-h-[64px]"
+            >
+              <div className="text-sm font-bold truncate">{preset.title}</div>
+              <div className="text-xs text-white/55 truncate mt-0.5">{preset.subtitle}</div>
+              <div className="text-[11px] font-mono text-white/35 mt-1">{preset.year}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 };

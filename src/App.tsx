@@ -676,7 +676,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f7f8fa] text-gray-900">
+    <div className="studio-dark min-h-screen flex flex-col bg-[#262421] text-gray-900">
       {/* Mobile-First Pinned Preview + Bottom Drawer Studio (< 1024px) */}
       <MobileStudioShell
         pgnText={pgnText}
@@ -756,12 +756,14 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left / Main Column: Importer + Preview + Coach Review */}
             <div className="lg:col-span-8 space-y-6">
-              <GameImporter
-                pgnText={pgnText}
-                onLoadPgn={handleLoadPgn}
-                error={parseError}
-                isOnline={isOnline}
-              />
+              <div id="presets" className="scroll-mt-24">
+                <GameImporter
+                  pgnText={pgnText}
+                  onLoadPgn={handleLoadPgn}
+                  error={parseError}
+                  isOnline={isOnline}
+                />
+              </div>
 
               <ReelPreview
                 game={effectiveGame}

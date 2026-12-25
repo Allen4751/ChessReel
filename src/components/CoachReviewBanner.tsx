@@ -165,7 +165,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
         className={`rounded-xl border px-2.5 py-2 flex items-start gap-2.5 transition-colors ${
           style ? '' : 'bg-gray-50 border-gray-200'
         }`}
-        style={style ? { background: style.tint, borderColor: `${style.color}66` } : undefined}
+        style={style ? { background: `${style.color}26`, borderColor: `${style.color}66` } : undefined}
       >
         <button
           type="button"
@@ -174,7 +174,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
           title="Tap to hear Coach explain"
           className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95 ${
             isSpeaking
-              ? 'bg-[#81B64C] text-white ring-4 ring-[#CFE3B5]'
+              ? 'bg-[#81B64C] text-white ring-4 ring-[#81B64C]/40'
               : 'bg-[#81B64C] text-white'
           }`}
         >
@@ -186,14 +186,14 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
             {analysis && style ? (
               <ClassificationBadge cls={analysis.classification} size={20} />
             ) : (
-              <span className="text-[10px] font-bold uppercase tracking-wide text-[#3B5A1A]">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-[#9ccc65]">
                 Coach
               </span>
             )}
 
             <span
               className="text-xs font-extrabold truncate"
-              style={{ color: style ? style.ink : '#111827' }}
+              style={{ color: style ? style.color : '#ffffff' }}
             >
               {analysis
                 ? analysis.headline
@@ -272,7 +272,7 @@ export const CoachReviewBanner: React.FC<CoachReviewBannerProps> = ({
           title={voiceEnabled ? 'Coach voice ON (tap to mute)' : 'Coach voice OFF (tap to turn on)'}
           className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border cursor-pointer transition-colors ${
             voiceEnabled
-              ? 'bg-white text-emerald-700 border-emerald-300'
+              ? 'bg-[#3C3935] text-[#9ccc65] border-[#81B64C]/50'
               : 'bg-white/70 text-gray-400 border-gray-200'
           }`}
         >
