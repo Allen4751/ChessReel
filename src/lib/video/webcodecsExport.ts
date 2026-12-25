@@ -199,7 +199,7 @@ export async function exportWithWebCodecs(input: FastExportInput): Promise<FastE
         onProgress({
           stage: 'rendering',
           percent: 8 + Math.round(((i + 1) / totalFrames) * 84),
-          message: `Rendering frame ${i + 1} of ${totalFrames}...`,
+          message: `Fast encoder: frame ${i + 1} of ${totalFrames}`,
         });
         await yieldToUi();
       }

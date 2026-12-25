@@ -50,13 +50,31 @@ export async function initNativeShell(): Promise<void> {
 /**
  * Reactive online/offline listener combining Capacitor Network plugin and browser events.
  */
+export async function readClipboardText(): Promise<string> {
+  if (isNativeApp()) {
+    const { Clipboard } = await import('@capacitor/clipboard');
+    const res = await Clipboard.read();
+    return typeof res.value === 'string' ? res.value : '';
+  }
+  return navigator.clipboard.readText();
+}
+
 export function subscribeNetworkStatus(onChange: (online: boolean) => void): () => void {
   let active = true;
   const initialOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   onChange(initialOnline);
 
-  const onOnline = () => active && onChange(true);
-  const onOffline = () => active && onChange(false);
+  let navOnline = initialOnline;
+  let capOnline: boolean | null = null;
+  const emit = () => active && onChange(navOnline || capOnline === true);
+  const onOnline = () => {
+    navOnline = true;
+    emit();
+  };
+  const onOffline = () => {
+    navOnline = false;
+    emit();
+  };
 
   if (typeof window !== 'undefined') {
     window.addEventListener('online', onOnline);
@@ -67,12 +85,14 @@ export function subscribeNetworkStatus(onChange: (online: boolean) => void): () 
   if (isNativeApp()) {
     void Network.getStatus()
       .then((st) => {
-        if (active) onChange(st.connected);
+        capOnline = st.connected;
+        emit();
       })
       .catch(() => {});
 
     void Network.addListener('networkStatusChange', (st) => {
-      if (active) onChange(st.connected);
+      capOnline = st.connected;
+      emit();
     })
       .then((handle) => {
         capHandle = handle;

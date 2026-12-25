@@ -14,12 +14,13 @@
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
-    background-color: #f7f8fa;
+    background-color: #262421;
     color: #111827;
     -webkit-tap-highlight-color: transparent;
   }
 
   body {
+    background-color: #262421;
     overscroll-behavior-y: contain;
   }
 

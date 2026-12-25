@@ -4,6 +4,7 @@ import { extractChessUrl, isChessPlatformUrl, PRESET_GAMES } from '../lib/chess/
 import {
   fetchGameFromPlatformUrl,
   GameFetchError,
+  readClipboardText,
   triggerHapticImpact,
 } from '../lib/native/bridge';
 import { cacheRemoteGame, getCachedRemoteGame } from '../lib/storage/offlineVault';
@@ -159,7 +160,7 @@ export const GameImporter: React.FC<GameImporterProps> = ({
 
   const pasteFromClipboard = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await readClipboardText();
       if (text) {
         const clean = extractChessUrl(text) || text.trim();
         setGameUrl(clean);
