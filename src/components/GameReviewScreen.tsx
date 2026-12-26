@@ -103,7 +103,23 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
 }) => {
   const [view, setView] = useState<'summary' | 'review'>('summary');
   const [ply, setPly] = useState(0);
-  const [flipped, setFlipped] = useState(false);
+  const [side, setSide] = useState<'w' | 'b'>(() => {
+    try {
+      return localStorage.getItem('chessreel.reviewSide') === 'b' ? 'b' : 'w';
+    } catch {
+      return 'w';
+    }
+  });
+  const [flipped, setFlipped] = useState(side === 'b');
+  const chooseSide = (next: 'w' | 'b') => {
+    setSide(next);
+    setFlipped(next === 'b');
+    try {
+      localStorage.setItem('chessreel.reviewSide', next);
+    } catch {
+      // ignore
+    }
+  };
   const [showBest, setShowBest] = useState(false);
   const [voiceOn, setVoiceOn] = useState(false);
   const wide = useWideLayout();
@@ -194,10 +210,11 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
   /* Summary                                                            */
   /* ------------------------------------------------------------------ */
   if (view === 'summary') {
-    const sides = [
+    const sidesAll = [
       { key: 'white' as const, name: game.metadata.white, elo: game.metadata.whiteElo, s: report.white, light: true },
       { key: 'black' as const, name: game.metadata.black, elo: game.metadata.blackElo, s: report.black, light: false },
     ];
+    const sides = side === 'w' ? sidesAll : [sidesAll[1], sidesAll[0]];
     const opening = game.metadata.opening;
     return (
       <div
@@ -237,16 +254,38 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
             </div>
           </div>
 
+          {/* Which side are you? */}
+          <div className="rounded-2xl p-3" style={{ background: CARD }}>
+            <div className="text-[12px] font-bold tracking-wide mb-2" style={{ color: MUTED }}>I PLAYED AS</div>
+            <div role="radiogroup" aria-label="Review as" className="grid grid-cols-2 gap-1 p-1 rounded-xl" style={{ background: BG }}>
+              {([['w', game.metadata.white, '#fff'], ['b', game.metadata.black, '#111']] as const).map(([k, nm, col]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={side === k}
+                  onClick={() => chooseSide(k)}
+                  className="min-h-[46px] rounded-lg px-2 flex items-center justify-center gap-2 text-sm font-bold cursor-pointer"
+                  style={{ background: side === k ? CARD_HI : 'transparent', color: side === k ? '#fff' : MUTED }}
+                >
+                  <span className="inline-block w-3.5 h-3.5 rounded-sm shrink-0" style={{ background: col, border: '1px solid #777' }} />
+                  <span className="truncate">{nm}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Accuracy */}
           <div className="grid grid-cols-2 gap-3">
             {sides.map(({ key, name, elo, s, light }) => (
-              <div key={key} className="rounded-2xl p-3 text-center" style={{ background: CARD }}>
+              <div key={key} className="rounded-2xl p-3 text-center" style={{ background: CARD, outline: (key === 'white') === (side === 'w') ? '2px solid #81B64C' : 'none' }}>
                 <div className="flex items-center justify-center gap-1.5 text-sm font-semibold truncate">
                   <span
                     className="inline-block w-3 h-3 rounded-sm shrink-0"
                     style={{ background: light ? '#fff' : '#111', border: '1px solid #777' }}
                   />
                   <span className="truncate">{name}</span>
+                  {(key === 'white') === (side === 'w') && <span className="text-[10px] font-extrabold px-1.5 rounded" style={{ background: '#81B64C' }}>YOU</span>}
                 </div>
                 {elo && <div className="text-[11px]" style={{ color: MUTED }}>{elo}</div>}
                 <div
@@ -610,14 +649,14 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
               <div className="flex gap-1.5 mb-1.5">
                 <button
                   type="button"
-                  onClick={isBadMove ? startRetry : startPlayFromHere}
+                  onClick={isBadMove && move.color === side ? startRetry : startPlayFromHere}
                   className="h-11 flex-1 rounded-xl text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
                   style={{ background: GREEN, boxShadow: '0 3px 0 #5D8A33' }}
                 >
-                  {isBadMove ? <RotateCcw className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-                  {isBadMove ? 'Retry' : 'Play from here'}
+                  {isBadMove && move.color === side ? <RotateCcw className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                  {isBadMove && move.color === side ? 'Retry' : 'Play from here'}
                 </button>
-                {isBadMove && (
+                {isBadMove && move.color === side && (
                   <button type="button" onClick={startPlayFromHere} className="h-11 px-3 rounded-xl text-sm font-bold cursor-pointer" style={{ background: CARD_HI }}>
                     Play on
                   </button>
@@ -709,8 +748,9 @@ const EvalBar: React.FC<{ whiteWin: number; flipped: boolean; label: string }> =
       aria-label={`Evaluation ${label}`}
       role="img"
     >
-      <div style={{ height: `${100 - whitePct}%`, background: whiteAtBottom ? '#403D39' : '#fff', transition: 'height .35s ease' }} />
-      <div style={{ height: `${whitePct}%`, background: whiteAtBottom ? '#fff' : '#403D39', transition: 'height .35s ease' }} />
+      {/* Top block belongs to the side at the top of the board; white grows from white's edge. */}
+      <div style={{ height: `${whiteAtBottom ? 100 - whitePct : whitePct}%`, background: whiteAtBottom ? '#403D39' : '#fff', transition: 'height .35s ease' }} />
+      <div style={{ height: `${whiteAtBottom ? whitePct : 100 - whitePct}%`, background: whiteAtBottom ? '#fff' : '#403D39', transition: 'height .35s ease' }} />
     </div>
   );
 };
