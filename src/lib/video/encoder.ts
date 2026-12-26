@@ -110,6 +110,7 @@ export async function exportGameToMp4(
     message: 'Loading video encoder engine...',
   });
 
+  const exportStartedAt = performance.now();
   const releaseWakeLock = await acquireExportWakeLock();
 
   const wantsAudio =
@@ -181,7 +182,7 @@ export async function exportGameToMp4(
           copy.set(outBytes);
           blob = new Blob([copy.buffer], { type: 'video/mp4' });
         }
-        onProgress({ stage: 'done', percent: 100, message: 'MP4 ready to download.' });
+        onProgress({ stage: 'done', percent: 100, message: `MP4 ready (fast encoder, ${Math.round((performance.now() - exportStartedAt) / 1000)}s).` });
         await releaseWakeLock();
         return blob;
       }
@@ -399,7 +400,7 @@ export async function exportGameToMp4(
     onProgress({
       stage: 'done',
       percent: 100,
-      message: 'MP4 ready to download.',
+      message: `MP4 ready (compatible mode, ${Math.round((performance.now() - exportStartedAt) / 1000)}s).`,
     });
 
     return blob;
