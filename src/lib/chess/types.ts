@@ -169,6 +169,10 @@ export interface CoachMoveAnalysis {
   headline: string;
   explanation: string;
   shortCaption: string; // concise caption suitable for exported video frames
+  /** What the move ignored or exposed (flagged moves only) */
+  missedThreat?: string;
+  /** Why the engine's move was better (flagged moves only) */
+  whyBetter?: string;
   coachArrows: BoardArrow[];
   isKeyMoment: boolean;
 }

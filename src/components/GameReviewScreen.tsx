@@ -159,7 +159,9 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
   // Speak commentary when enabled
   useEffect(() => {
     if (!voiceOn || view !== 'review' || !analysis || playing) return;
-    void speakCoachText(`${analysis.headline}. ${analysis.explanation}`);
+    void speakCoachText(
+      `${analysis.headline}. ${analysis.explanation} ${analysis.missedThreat ?? ''} ${analysis.whyBetter ?? ''}`,
+    );
     return () => {
       void stopCoachSpeech();
     };
@@ -546,6 +548,18 @@ export const GameReviewScreen: React.FC<GameReviewScreenProps> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-[13.5px] leading-snug text-white/85">{analysis.explanation}</p>
+                {analysis.missedThreat && (
+                  <p className="mt-1.5 text-[13.5px] leading-snug text-white/85">
+                    <span className="font-bold" style={{ color: '#FA412D' }}>Why it's bad: </span>
+                    {analysis.missedThreat}
+                  </p>
+                )}
+                {analysis.whyBetter && (
+                  <p className="mt-1.5 text-[13.5px] leading-snug text-white/85">
+                    <span className="font-bold" style={{ color: GREEN }}>Why: </span>
+                    {analysis.whyBetter}
+                  </p>
+                )}
               </>
             ) : (
               <p className="text-[15px] leading-snug">

@@ -16,6 +16,7 @@ import type {
   PieceType,
 } from '../chess/types';
 import { badgeForClassification, CLASSIFICATION_STYLE } from './classificationStyle';
+import { explainFlaggedMove } from './moveInsight';
 import { type EngineEvaluation, getSharedStockfish } from './stockfishEngine';
 
 export interface CoachAnalysisProgress {
@@ -784,6 +785,31 @@ export async function analyzeGameWithCoach(
       classification,
     );
 
+    const flagged =
+      classification === 'blunder' ||
+      classification === 'mistake' ||
+      classification === 'miss' ||
+      classification === 'inaccuracy';
+    const insight = flagged
+      ? explainFlaggedMove({
+          color: move.color,
+          san: move.san,
+          uci: playedUci,
+          from: move.from,
+          to: move.to,
+          piece: move.piece,
+          fenBefore: move.fenBefore,
+          fenAfter: move.fenAfter,
+          ply: move.ply,
+          bestUci: before.bestMoveUci,
+          bestSan: bestMoveSan,
+          bestLineSan,
+          refutationLineSan,
+          evalBeforePawns: evalBeforeMoverCp / 100,
+          evalAfterPawns: evalAfterMoverCp / 100,
+        })
+      : {};
+
     const coachArrows: BoardArrow[] = [];
     if (
       classification === 'blunder' ||
@@ -835,6 +861,8 @@ export async function analyzeGameWithCoach(
       headline,
       explanation,
       shortCaption,
+      missedThreat: insight.missedThreat,
+      whyBetter: insight.whyBetter,
       coachArrows,
       isKeyMoment,
     };
